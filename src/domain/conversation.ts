@@ -34,6 +34,9 @@ export function groupAssistantTurns(messages: ConversationMessage[]): Conversati
       previous.parts = [...(previous.parts ?? []), ...(message.parts ?? []).filter((part) => part.type === "tool")]
       previous.messageIds = [...(previous.messageIds ?? [previous.id]), message.id]
       previous.model = message.model ?? previous.model
+      // The latest source message determines whether OpenCode is still
+      // working through tools or has delivered the final assistant response.
+      previous.finish = message.finish ?? previous.finish
       continue
     }
     result.push({

@@ -14,6 +14,8 @@ function fixture() {
   const gateway: OpenCodeGateway = {
     health: vi.fn(async () => ({ connected: true, version: "2.4.2" })),
     listProjects: vi.fn(async () => []),
+    listModels: vi.fn(async () => [{ providerID: "opencode", providerName: "OpenCode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" }]),
+    defaultModel: vi.fn(async () => ({ providerID: "opencode", id: "seaglass-alpha-free" })),
     createSession: vi.fn(async () => ({ id: "ses-1" })),
     sendPrompt: vi.fn(async () => undefined), sendFollowUp: vi.fn(async () => undefined), interrupt: vi.fn(async () => undefined),
     readSession: vi.fn(async () => undefined), listPendingPermissions: vi.fn(async () => []), replyPermission: vi.fn(async () => undefined),
@@ -28,9 +30,11 @@ function fixture() {
   const secrets = new MemorySecretStore()
   const settings = { value: undefined as import("../src/application/ports/repositories").RuntimeConnectionSettings | undefined,
     get() { return this.value }, save(value: import("../src/application/ports/repositories").RuntimeConnectionSettings) { this.value = value } }
+  const modelSettings = { value: undefined as { providerID: string; id: string } | undefined,
+    getDefaultModel() { return this.value }, saveDefaultModel(value: { providerID: string; id: string } | undefined) { this.value = value } }
   const connection = new RuntimeConnection(secrets, { managed, createGateway: () => gateway })
-  const controller = new ForemanRuntimeController(tasks, execution, { connection, secrets, settings, executionEvents })
-  return { controller, gateway, managed, settings, secrets, executionEvents }
+  const controller = new ForemanRuntimeController(tasks, execution, { connection, secrets, settings, modelSettings, executionEvents })
+  return { controller, gateway, managed, settings, modelSettings, secrets, executionEvents }
 }
 
 describe("ForemanRuntimeController", () => {
@@ -41,6 +45,21 @@ describe("ForemanRuntimeController", () => {
     await f.controller.disconnect()
     expect(f.managed.stop).toHaveBeenCalledTimes(1)
     expect(f.controller.status).toMatchObject({ status: "disconnected" })
+  })
+
+  it("discovers runtime models and validates a persisted Foreman default model", async () => {
+    const f = fixture()
+    await f.controller.connect({ mode: "managed" })
+    await expect(f.controller.listModels()).resolves.toMatchObject({
+      models: [{ providerID: "opencode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" }],
+      openCodeDefaultModel: { providerID: "opencode", id: "seaglass-alpha-free" },
+    })
+    await f.controller.setDefaultModel({ providerID: "opencode", id: "seaglass-alpha-free" })
+    expect(f.controller.defaultModel).toEqual({ providerID: "opencode", id: "seaglass-alpha-free" })
+    await expect(f.controller.setDefaultModel({ providerID: "missing", id: "model" })).rejects.toThrow(/not available/i)
+    await f.controller.setDefaultModel(undefined)
+    expect(f.controller.defaultModel).toBeUndefined()
+    await f.controller.disconnect()
   })
 
   it("persists safe execution events for linked task sessions without depending on an SSE subscriber", async () => {

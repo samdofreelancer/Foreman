@@ -15,6 +15,7 @@ export type TaskExecutionDependencies = {
   activities: ActivityRepository
   transaction: TransactionRunner["transaction"]
   gateway: () => OpenCodeGateway | undefined
+  defaultModel?: () => { providerID: string; id: string } | undefined
   now?: () => number
   id?: () => string
 }
@@ -53,7 +54,7 @@ export class TaskExecutionService {
         directory: task.projectDirectory,
         title: task.title,
         agent: task.agent,
-        model: task.model,
+        model: task.model ?? this.dependencies.defaultModel?.(),
       })
       sessionId = session.id
       if (!this.dependencies.tasks.claimSession(task.id, sessionId, this.now(), claimToken)) {
@@ -104,7 +105,7 @@ export class TaskExecutionService {
     }
   }
 
-  async followUp(taskId: string, text: string): Promise<ExecutionResult> {
+  async followUp(taskId: string, text: string, model?: { providerID: string; id: string }): Promise<ExecutionResult> {
     const task = this.dependencies.tasks.getById(taskId)
     if (!task?.sessionID) return { kind: "rejected", reason: "Start this task before sending a follow-up" }
     const message = text.trim()
@@ -113,11 +114,17 @@ export class TaskExecutionService {
     if (!gateway) return { kind: "rejected", reason: "OpenCode is disconnected; reconnect before sending a follow-up" }
     const health = await gateway.health()
     if (!health.connected) return { kind: "rejected", reason: health.reason ?? "OpenCode is unavailable" }
+    if (model) {
+      const available = await gateway.listModels()
+      if (!available.some((item) => item.providerID === model.providerID && item.id === model.id)) {
+        return { kind: "rejected", reason: "The selected model is not available from the connected OpenCode runtime" }
+      }
+    }
     const current = this.dependencies.tasks.getById(task.id)
     if (!current?.sessionID) return { kind: "rejected", reason: "The linked OpenCode session is no longer available" }
     this.dependencies.transaction(() => this.dependencies.tasks.update(markFollowUpQueued(current, this.now())))
     try {
-      await gateway.sendFollowUp({ sessionId: current.sessionID, text: message })
+      await gateway.sendFollowUp({ sessionId: current.sessionID, text: message, ...(model ? { model } : {}) })
       this.record(task.id, "task.execution.follow-up", `Sent a follow-up to the OpenCode session for: ${task.title}`)
       return { kind: "followed-up", sessionId: current.sessionID }
     } catch (error) {

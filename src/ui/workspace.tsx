@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, Show } from "solid-js"
 import { applyTaskFilters, normalizeProjectDirectory } from "../domain/filters"
 import { groupTasks } from "../domain/columns"
 import type { Task, TaskColumn } from "../domain/task"
@@ -11,6 +11,8 @@ import type { AppRoute } from "./routes"
 
 type RuntimeView = { status: "connected" | "stale" | "connecting" | "disconnected"; mode?: "managed" | "external"; version?: string; reason?: string; sessionBaseUrl?: string }
 type SavedRuntimeSettings = { mode: "managed" | "external"; endpoint?: string; executable?: string; username?: string; credentialRequired: boolean; autoConnect: boolean; updatedAt: number }
+type ModelOption = { providerID: string; providerName: string; id: string; name: string }
+type ModelReference = { providerID: string; id: string }
 type HealthView = { status: "ok" | "degraded"; server?: { status: string; uptimeSeconds: number; nodeVersion: string }; database?: { status: string; schemaVersion: number; message?: string }; runtime?: RuntimeView }
 type BackupPreview = { token: string; manifest: { createdAt: string; schemaVersion: number; databaseBytes: number }; counts: { tasks: number; projects: number; activities: number; executionEvents?: number; conversationMessages?: number } }
 type TaskMessagePart = { type: "text"; text: string } | { type: "tool"; id: string; name: string; status: "running" | "completed" | "error" | "streaming"; input?: Record<string, unknown>; output?: string; error?: string; metadata?: Record<string, unknown>; truncated?: boolean; startedAt: number; finishedAt?: number }
@@ -158,7 +160,7 @@ function MessageMarkdown(props: { source: string }) {
   }}</For></div>
 }
 
-function ToolExecutionPart(props: { part: Extract<TaskMessagePart, { type: "tool" }> }) {
+function ToolExecutionPart(props: { part: Extract<TaskMessagePart, { type: "tool" }>; keepOpen?: boolean }) {
   const part = () => props.part
   const disclosureKey = `tool:${part().id}`
   const [expanded, setExpanded] = createSignal(expandedExecutionDetails.has(disclosureKey))
@@ -174,7 +176,7 @@ function ToolExecutionPart(props: { part: Extract<TaskMessagePart, { type: "tool
     return entry ? String(entry[1]).replace(/\s+/g, " ").slice(0, 140) : ""
   }
   const metadata = () => part().metadata ? JSON.stringify(part().metadata, null, 2) : ""
-  return <details class={`tool-execution tool-execution-${part().status}`} open={active() || expanded()}>
+  return <details class={`tool-execution tool-execution-${part().status}`} open={active() || props.keepOpen || expanded()}>
     <summary onClick={(event) => { event.preventDefault(); const next = !expanded(); if (next) expandedExecutionDetails.add(disclosureKey); else expandedExecutionDetails.delete(disclosureKey); setExpanded(next) }}><span class="tool-execution-icon">{part().name === "bash" ? "⌘" : part().name === "edit" || part().name === "write" ? "✎" : "⚙"}</span><strong>{toolActivityLabel(part().name)}</strong><code>{part().name}</code><small class="tool-execution-preview">{inputPreview()}</small><span class={`tool-execution-status tool-status-${part().status}`}>{statusLabel()}</span><Show when={duration()}><time>{duration()}</time></Show></summary>
     <div class="tool-execution-body">
       <section><h5>Input</h5><pre>{input()}</pre></section>
@@ -189,16 +191,20 @@ function ToolExecutionPart(props: { part: Extract<TaskMessagePart, { type: "tool
 function MessageParts(props: { message: TaskMessage }) {
   const tools = () => props.message.parts?.filter((part): part is Extract<TaskMessagePart, { type: "tool" }> => part.type === "tool") ?? []
   const active = () => tools().some((part) => part.status === "running" || part.status === "streaming")
+  // Keep the whole tool group open between individual calls. OpenCode can
+  // finish one assistant tool message and only emit the next one moments later;
+  // `finish: tool-calls` means the assistant turn is not complete yet.
+  const awaitingAssistantResponse = () => props.message.finish === "tool-calls"
   const disclosureKey = `group:${props.message.id}`
   const [expanded, setExpanded] = createSignal(expandedExecutionDetails.has(disclosureKey))
   const failed = () => tools().some((part) => part.status === "error")
-  const summary = () => active() ? "Working" : failed() ? "Completed with errors" : "Worked"
+  const summary = () => active() || awaitingAssistantResponse() ? "Working" : failed() ? "Completed with errors" : "Worked"
   return <div class="message-parts">
     <Show when={props.message.truncated}><p class="form-note">This message was truncated to stay within Foreman storage limits.</p></Show>
     <Show when={tools().length > 0}>
-      <details class={`execution-group ${active() ? "execution-group-active" : ""} ${failed() ? "execution-group-failed" : ""}`} open={active() || expanded()}>
-        <summary onClick={(event) => { event.preventDefault(); const next = !expanded(); if (next) expandedExecutionDetails.add(disclosureKey); else expandedExecutionDetails.delete(disclosureKey); setExpanded(next) }}><span class="execution-group-indicator">{active() ? "◌" : failed() ? "!" : "✓"}</span><strong>{summary()}</strong><span>{tools().length} {tools().length === 1 ? "operation" : "operations"}</span><span class="execution-group-status">{active() ? "In progress" : failed() ? "Needs attention" : "Finished"}</span><span class="execution-group-chevron">⌄</span></summary>
-        <div class="execution-group-list"><For each={tools()}>{(part) => <ToolExecutionPart part={part}/>}</For></div>
+      <details class={`execution-group ${active() || awaitingAssistantResponse() ? "execution-group-active" : ""} ${failed() ? "execution-group-failed" : ""}`} open={active() || awaitingAssistantResponse() || expanded()}>
+        <summary onClick={(event) => { event.preventDefault(); const next = !expanded(); if (next) expandedExecutionDetails.add(disclosureKey); else expandedExecutionDetails.delete(disclosureKey); setExpanded(next) }}><span class="execution-group-indicator">{active() || awaitingAssistantResponse() ? "◌" : failed() ? "!" : "✓"}</span><strong>{summary()}</strong><span>{tools().length} {tools().length === 1 ? "operation" : "operations"}</span><span class="execution-group-status">{active() || awaitingAssistantResponse() ? "In progress" : failed() ? "Needs attention" : "Finished"}</span><span class="execution-group-chevron">⌄</span></summary>
+      <div class="execution-group-list"><Index each={tools()}>{(part) => <ToolExecutionPart part={part()} keepOpen={awaitingAssistantResponse()}/>}</Index></div>
       </details>
     </Show>
     <Show when={props.message.text.trim()}><MessageMarkdown source={props.message.text}/></Show>
@@ -236,6 +242,12 @@ export function Workspace(props: Props) {
   const [formAgent, setFormAgent] = createSignal("build")
   const [formProvider, setFormProvider] = createSignal("")
   const [formModel, setFormModel] = createSignal("")
+  const [availableModels, setAvailableModels] = createSignal<ModelOption[]>([])
+  const [defaultModel, setDefaultModel] = createSignal<ModelReference | undefined>()
+  const [openCodeDefaultModel, setOpenCodeDefaultModel] = createSignal<ModelReference | undefined>()
+  const [modelSelection, setModelSelection] = createSignal("")
+  const [modelBusy, setModelBusy] = createSignal(false)
+  const [modelError, setModelError] = createSignal("")
   const [projectName, setProjectName] = createSignal("")
   const [projectDirectory, setProjectDirectory] = createSignal("")
   const [saving, setSaving] = createSignal(false)
@@ -254,12 +266,15 @@ export function Workspace(props: Props) {
   const [backupNotice, setBackupNotice] = createSignal("")
   const [restorePreview, setRestorePreview] = createSignal<BackupPreview>()
   const [followUpText, setFollowUpText] = createSignal("")
+  const [followUpModel, setFollowUpModel] = createSignal("")
+  createEffect(() => { selected()?.id; setFollowUpModel("") })
   const [taskMessages, setTaskMessages] = createSignal<TaskMessage[]>([])
   const [conversationPersistence, setConversationPersistence] = createSignal<ConversationPersistenceView>()
   const [liveProgress, setLiveProgress] = createSignal("")
   const [liveProgressActive, setLiveProgressActive] = createSignal(false)
   const [liveExecutionStarted, setLiveExecutionStarted] = createSignal(false)
   const [liveMessage, setLiveMessage] = createSignal<{ id: string; text: string; createdAt: number }>()
+  let conversationAutoFollow = true
   const conversationMessages = createMemo(() => {
     const grouped = groupAssistantTurns(taskMessages())
     return mergeLiveAssistantMessage(grouped, liveMessage())
@@ -290,12 +305,18 @@ export function Workspace(props: Props) {
   }
 
   const jumpToLatestMessage = (behavior: ScrollBehavior = "smooth") => {
+    conversationAutoFollow = true
     const conversation = document.querySelector<HTMLElement>(".conversation-scroll")
     if (conversation) conversation.scrollTo({ top: conversation.scrollHeight, behavior })
   }
 
   const scheduleLatestMessageScroll = () => {
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => jumpToLatestMessage("instant")))
+    if (!conversationAutoFollow) return
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      if (!conversationAutoFollow) return
+      const conversation = document.querySelector<HTMLElement>(".conversation-scroll")
+      if (conversation) conversation.scrollTo({ top: conversation.scrollHeight, behavior: "instant" })
+    }))
   }
 
   const handleEscape = (event: KeyboardEvent) => {
@@ -352,13 +373,15 @@ export function Workspace(props: Props) {
         request<{ tasks: Task[] }>("/api/tasks", props.csrfToken),
         request<{ projects: Project[] }>("/api/projects", props.csrfToken),
         request<{ activities: ActivityEvent[] }>("/api/activity", props.csrfToken),
-        request<{ runtime: RuntimeView; settings?: SavedRuntimeSettings }>("/api/runtime", props.csrfToken),
+        request<{ runtime: RuntimeView; settings?: SavedRuntimeSettings; defaultModel?: ModelReference }>("/api/runtime", props.csrfToken),
         request<HealthView>("/api/health", props.csrfToken),
       ])
       setTasks(taskResult.tasks)
       setProjects(projectResult.projects)
       setActivities(activityResult.activities)
       setRuntimeStatus(runtimeResult.runtime)
+      setDefaultModel(runtimeResult.defaultModel)
+      setModelSelection(runtimeResult.defaultModel ? JSON.stringify(runtimeResult.defaultModel) : "")
       setSavedRuntimeSettings(runtimeResult.settings)
       setHealthInfo(healthResult)
       if (runtimeResult.settings) {
@@ -368,6 +391,16 @@ export function Workspace(props: Props) {
         setRuntimeUsername(runtimeResult.settings.username ?? "opencode")
       }
       props.onRuntimeChange(runtimeResult.runtime)
+      if (runtimeResult.runtime.status === "connected") {
+        try {
+          const catalog = await request<{ models: ModelOption[]; openCodeDefaultModel?: ModelReference }>("/api/runtime/models", props.csrfToken)
+          setAvailableModels(catalog.models)
+          setOpenCodeDefaultModel(catalog.openCodeDefaultModel)
+        } catch (cause) { setModelError(cause instanceof Error ? cause.message : "Model catalog could not be loaded.") }
+      } else {
+        setAvailableModels([])
+        setOpenCodeDefaultModel(undefined)
+      }
       if (projectFilter() && !projectResult.projects.some((project) => normalizeProjectDirectory(project.directory) === normalizeProjectDirectory(projectFilter()))) setProjectFilter("")
       if (selected()) setSelected(taskResult.tasks.find((task) => task.id === selected()!.id))
     } catch (cause) {
@@ -385,6 +418,17 @@ export function Workspace(props: Props) {
       setRuntimeStatus(runtimeResult.runtime); props.onRuntimeChange(runtimeResult.runtime)
       setSavedRuntimeSettings(runtimeResult.settings); setHealthInfo(healthResult)
     } catch { /* the shell's local-server health indicator handles server loss */ }
+  }
+
+  const saveDefaultModel = async () => {
+    setModelBusy(true); setModelError("")
+    try {
+      const selectedModel = modelSelection() ? JSON.parse(modelSelection()) as ModelReference : null
+      const result = await request<{ defaultModel?: ModelReference }>("/api/runtime/model-settings", props.csrfToken, "PUT", { defaultModel: selectedModel })
+      setDefaultModel(result.defaultModel)
+      setModelSelection(result.defaultModel ? JSON.stringify(result.defaultModel) : "")
+    } catch (cause) { setModelError(cause instanceof Error ? cause.message : "Default model could not be saved.") }
+    finally { setModelBusy(false) }
   }
   createEffect(on(() => {
     const task = selected()
@@ -439,6 +483,10 @@ export function Workspace(props: Props) {
         setTaskMessages(detail.messages)
         setConversationPersistence(detail.persistence)
         if (isLiveAssistantMessagePersisted(detail.messages, liveMessage())) setLiveMessage(undefined)
+        // Keep following the active turn as tool calls/results are materialized
+        // by the transcript refresh. Scrolling only on the user's submit or on
+        // text deltas leaves the viewport parked above newly-added tool parts.
+        if (liveProgressActive() && conversationAutoFollow) scheduleLatestMessageScroll()
         if (!initialConversationLoaded) {
           initialConversationLoaded = true
           scheduleLatestMessageScroll()
@@ -547,7 +595,7 @@ export function Workspace(props: Props) {
       const body = {
         title: formTitle(), description: formDescription(), projectDirectory: formProject(),
         projectName: formProjectName(), agent: formAgent(),
-        ...(formProvider().trim() && formModel().trim() ? { model: { providerID: formProvider().trim(), id: formModel().trim() } } : {}),
+        model: formProvider().trim() && formModel().trim() ? { providerID: formProvider().trim(), id: formModel().trim() } : null,
       }
       if (editing() && selected()) {
         await request(`/api/tasks/${selected()!.id}`, props.csrfToken, "PATCH", body)
@@ -683,13 +731,19 @@ export function Workspace(props: Props) {
     event.preventDefault()
     const task = selected(); if (!task || !followUpText().trim()) return
     const text = followUpText().trim()
+    // A follow-up is a new conversation turn. Move the transcript to its tail
+    // immediately, rather than waiting for OpenCode's first SSE delta (which
+    // may arrive noticeably later or not at all when the request fails).
+    conversationAutoFollow = true
+    scheduleLatestMessageScroll()
     setRuntimeBusy(true); setError("")
     setLiveMessage(undefined)
     setLiveExecutionStarted(false)
     setLiveProgress("Sending request to OpenCode…")
     setLiveProgressActive(true)
     try {
-      await request(`/api/tasks/${task.id}/follow-up`, props.csrfToken, "POST", { text })
+      const model = followUpModel() ? JSON.parse(followUpModel()) as ModelReference : undefined
+      await request(`/api/tasks/${task.id}/follow-up`, props.csrfToken, "POST", { text, ...(model ? { model } : {}) })
       if (!liveExecutionStarted()) setLiveProgress("Request sent · waiting for OpenCode to start…")
       setFollowUpText("")
     } catch (cause) {
@@ -753,7 +807,7 @@ export function Workspace(props: Props) {
     </Show>
     <Show when={!loading() && props.route === "/settings"}>
       <section class="health-panel"><div class="section-heading"><div><p class="eyebrow">SYSTEM STATUS</p><h2>Application health</h2><p>Foreman service, local persistence and OpenCode are monitored independently.</p></div><button class="button button-quiet" onClick={() => void refreshOperationalStatus()}>Refresh status</button></div><div class="health-grid"><article class="health-card"><span class={`health-indicator ${healthInfo()?.server?.status === "ready" ? "health-good" : "health-bad"}`}/><div><strong>Foreman server</strong><span>{healthInfo()?.server?.status === "ready" ? "Running" : "Unavailable"}</span><small>{healthInfo()?.server ? `Node ${healthInfo()!.server!.nodeVersion} · uptime ${healthInfo()!.server!.uptimeSeconds}s` : "Status unavailable"}</small></div></article><article class="health-card"><span class={`health-indicator ${healthInfo()?.database?.status === "ready" ? "health-good" : "health-bad"}`}/><div><strong>SQLite database</strong><span>{healthInfo()?.database?.status === "ready" ? "Healthy" : "Degraded"}</span><small>{healthInfo()?.database ? `Schema v${healthInfo()!.database!.schemaVersion}` : "Status unavailable"}{healthInfo()?.database?.message ? ` · ${healthInfo()!.database!.message}` : ""}</small></div></article><article class="health-card"><span class={`health-indicator ${runtimeStatus().status === "connected" ? "health-good" : runtimeStatus().status === "stale" ? "health-warn" : "health-muted"}`}/><div><strong>OpenCode runtime</strong><span>{runtimeStatus().status === "connected" ? `Connected · ${runtimeStatus().version ?? "2.4.x"}` : runtimeStatus().status === "stale" ? "Connection stale" : runtimeStatus().status}</span><small>{runtimeStatus().mode ? `${runtimeStatus().mode} mode` : "Independent of Foreman app health"}{runtimeStatus().reason ? ` · ${runtimeStatus().reason}` : ""}</small></div></article></div></section>
-      <section class="backup-panel"><div class="section-heading"><div><p class="eyebrow">DATA SAFETY</p><h2>Backup & restore</h2><p>Export Foreman tasks, projects, activity, execution history and conversation history. Works while OpenCode is offline.</p></div><button class="button button-primary" disabled={backupBusy() || healthInfo()?.database?.status !== "ready"} onClick={() => void downloadBackup()}>{backupBusy() ? "Preparing…" : "Download backup"}</button></div><div class="backup-policy"><span>Included: tasks, projects, activity, execution history, conversations and tool details</span><span>Excluded: OpenCode credentials, connection settings and redacted secrets</span></div><label class="backup-upload">Restore from backup<input type="file" accept=".fbackup,application/vnd.foreman.backup" disabled={backupBusy()} onChange={previewBackupRestore}/><small>Select a .fbackup file to validate it and preview its contents. Current data is not changed during preview.</small></label><Show when={restorePreview()}><div class="restore-preview"><div><strong>Backup verified</strong><span>Created {new Date(restorePreview()!.manifest.createdAt).toLocaleString()} · schema v{restorePreview()!.manifest.schemaVersion}</span></div><div class="restore-counts"><span>{restorePreview()!.counts.tasks} tasks</span><span>{restorePreview()!.counts.projects} projects</span><span>{restorePreview()!.counts.activities} activity records</span><span>{restorePreview()!.counts.executionEvents ?? 0} execution events</span><span>{restorePreview()!.counts.conversationMessages ?? 0} conversation messages</span></div><p>Restore replaces current Foreman data. Disconnect OpenCode and ensure no task is running before confirming. A rollback copy of the current database will be retained.</p><div class="detail-actions"><button class="button button-danger" disabled={backupBusy() || runtimeStatus().status === "connected" || runtimeStatus().status === "stale"} onClick={() => void confirmBackupRestore()}>Confirm restore</button><button class="button button-quiet" disabled={backupBusy()} onClick={() => setRestorePreview(undefined)}>Cancel</button></div></div></Show><Show when={backupNotice()}><p class="backup-success" role="status">{backupNotice()}</p></Show></section>
+      <section class="backup-panel"><div class="section-heading"><div><p class="eyebrow">DATA SAFETY</p><h2>Backup & restore</h2><p>Export Foreman tasks, projects, activity, execution history and conversation history. Works while OpenCode is offline.</p></div><button class="button button-primary" disabled={backupBusy() || healthInfo()?.database?.status !== "ready"} onClick={() => void downloadBackup()}>{backupBusy() ? "Preparing…" : "Download backup"}</button></div><div class="backup-policy"><span>Included: tasks, projects, activity, execution history, conversations, tool details and model preference</span><span>Excluded: OpenCode credentials, connection settings and redacted secrets</span></div><label class="backup-upload">Restore from backup<input type="file" accept=".fbackup,application/vnd.foreman.backup" disabled={backupBusy()} onChange={previewBackupRestore}/><small>Select a .fbackup file to validate it and preview its contents. Current data is not changed during preview.</small></label><Show when={restorePreview()}><div class="restore-preview"><div><strong>Backup verified</strong><span>Created {new Date(restorePreview()!.manifest.createdAt).toLocaleString()} · schema v{restorePreview()!.manifest.schemaVersion}</span></div><div class="restore-counts"><span>{restorePreview()!.counts.tasks} tasks</span><span>{restorePreview()!.counts.projects} projects</span><span>{restorePreview()!.counts.activities} activity records</span><span>{restorePreview()!.counts.executionEvents ?? 0} execution events</span><span>{restorePreview()!.counts.conversationMessages ?? 0} conversation messages</span></div><p>Restore replaces current Foreman data. Disconnect OpenCode and ensure no task is running before confirming. A rollback copy of the current database will be retained.</p><div class="detail-actions"><button class="button button-danger" disabled={backupBusy() || runtimeStatus().status === "connected" || runtimeStatus().status === "stale"} onClick={() => void confirmBackupRestore()}>Confirm restore</button><button class="button button-quiet" disabled={backupBusy()} onClick={() => setRestorePreview(undefined)}>Cancel</button></div></div></Show><Show when={backupNotice()}><p class="backup-success" role="status">{backupNotice()}</p></Show></section>
       <section class="runtime-settings-panel">
         <div class="section-heading"><div><p class="eyebrow">OPENCODE RUNTIME</p><h2>{runtimeStatus().status === "connected" ? "Runtime connected" : "Connect a runtime"}</h2><p>{runtimeStatus().status === "connected" ? `OpenCode ${runtimeStatus().version ?? "2.4.x"} · ${runtimeStatus().mode ?? "runtime"} mode` : "Foreman requires an OpenCode 2.4.x server. Your global CLI is not modified."}</p></div><div class="runtime-header-actions"><Show when={runtimeStatus().status === "connected"}><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void disconnectRuntime()}>Disconnect</button></Show><Show when={runtimeStatus().status !== "connected" && savedRuntimeSettings()}><button class="button button-primary" disabled={runtimeBusy() || savedRuntimeSettings()!.credentialRequired} onClick={() => void reconnectRuntime()}>{runtimeBusy() ? "Reconnecting…" : "Reconnect saved runtime"}</button></Show></div></div>
         <Show when={savedRuntimeSettings()}><div class="saved-runtime-note"><strong>Saved connection</strong><span>{savedRuntimeSettings()!.mode === "managed" ? `Managed · ${savedRuntimeSettings()!.executable || "opencode on PATH"}` : `External · ${savedRuntimeSettings()!.endpoint}`}</span><small>{savedRuntimeSettings()!.autoConnect ? "Automatically reconnects when Foreman starts." : "Auto-connect is off. Use Reconnect to start this saved configuration."}{savedRuntimeSettings()!.credentialRequired ? " Password is not persisted; enter it again to reconnect." : ""}</small></div></Show>
@@ -766,12 +820,27 @@ export function Workspace(props: Props) {
           </form>
         </Show>
         <Show when={runtimeStatus().status === "connected"}><div class="runtime-connected-note"><span class="status-dot status-online"/> Ready to execute tasks. Foreman will not start a session until you explicitly select Start on a Ready task.</div></Show>
+        <section class="model-settings" aria-label="Model preferences">
+          <div><h3>Default model for new tasks</h3><p>Task-specific overrides take precedence. Leave this empty to use OpenCode's own default model.</p></div>
+          <label>Foreman default model
+            <select aria-label="Foreman default model" value={modelSelection()} disabled={runtimeStatus().status !== "connected" || modelBusy()} onChange={(event) => setModelSelection(event.currentTarget.value)}>
+              <option value="">Use OpenCode default</option>
+              <Show when={defaultModel() && !availableModels().some((model) => model.providerID === defaultModel()!.providerID && model.id === defaultModel()!.id)}>
+                <option value={JSON.stringify(defaultModel())}>{defaultModel()!.providerID} / {defaultModel()!.id} (currently saved; unavailable)</option>
+              </Show>
+              <For each={availableModels()}>{(model) => <option value={JSON.stringify({ providerID: model.providerID, id: model.id })}>{model.providerName} / {model.name}</option>}</For>
+            </select>
+          </label>
+          <p class="form-note">{runtimeStatus().status === "connected" ? `OpenCode's current default: ${openCodeDefaultModel() ? `${openCodeDefaultModel()!.providerID} / ${openCodeDefaultModel()!.id}` : "Not reported"}.` : "Connect OpenCode to discover models and change this preference."}</p>
+          <Show when={modelError()}><p class="workspace-alert" role="alert">{modelError()}</p></Show>
+          <button class="button button-primary" disabled={runtimeStatus().status !== "connected" || modelBusy() || (modelSelection() === (defaultModel() ? JSON.stringify(defaultModel()) : ""))} onClick={() => void saveDefaultModel()}>{modelBusy() ? "Saving…" : "Save model preference"}</button>
+        </section>
         <Show when={runtimeStatus().status === "stale" || (runtimeStatus().status === "disconnected" && !!runtimeStatus().reason)}><p class="form-note">{runtimeStatus().reason}</p></Show>
       </section>
     </Show>
 
-    <Show when={selected() && !editing()}><div class="task-view" onClick={closeTaskOptionsOnOutsideClick} onTouchStart={handleTaskViewTouchStart} onTouchEnd={handleTaskViewTouchEnd} onTouchCancel={() => { pullRefreshStartY = undefined }}><section class="task-detail" role="region" aria-label="Task details"><div class="task-title-row"><div class="task-title-copy"><h2 id="detail-title">{selected()!.title}</h2></div><details class="task-options"><summary aria-label="Task options" title="Task options">...</summary><div class="task-options-menu"><button type="button" onClick={openEdit}>Edit task</button><button type="button" class="task-option-danger" disabled={!!selected()!.sessionID || !!selected()!.startPending} onClick={() => void deleteSelected()}>Delete task</button><button type="button" onClick={() => setSelected(undefined)}>Close task details</button><div class="task-options-divider"/><details class="task-options-section"><summary>Task information</summary><div class="task-metadata-content"><div class="detail-field"><span>Description</span><strong>{selected()!.description || "No description provided."}</strong></div><div class="detail-field"><span>Status</span><select aria-label="Task status" disabled={selected()!.column === "doing"} value={selected()!.column} onChange={(event) => void moveTask(selected()!, event.currentTarget.value as TaskColumn)}><option value="todo">Todo</option><option value="ready">Ready</option><option value="doing" disabled>Doing - runtime controlled</option><option value="done">Done</option></select></div><div class="detail-field"><span>Project directory</span><code>{selected()!.projectDirectory}</code></div><div class="detail-field"><span>Agent</span><strong>{selected()!.agent || "build"}</strong></div><div class="detail-field"><span>Model</span><strong>{selected()!.model ? selected()!.model!.providerID + " / " + selected()!.model!.id : "Not specified"}</strong></div><div class="detail-field"><span>OpenCode session</span><strong>{selected()!.sessionID || "Not started"}<Show when={selected()!.sessionID && runtimeStatus().sessionBaseUrl}><a class="session-open-link" href={runtimeStatus().sessionBaseUrl + "/" + encodeURIComponent(selected()!.sessionID!)} target="_blank" rel="noreferrer">Open in OpenCode</a></Show></strong></div><div class="detail-field"><span>Execution state</span><strong>{executionLabel(selected()!, runtimeStatus())}</strong></div><div class="detail-field"><span>Created</span><strong>{formatDate(selected()!.createdAt)}</strong></div></div></details><details class="task-options-section"><summary>Task activity <span class="task-activity-count">{activities().filter((item) => item.taskId === selected()!.id).length}</span></summary><div class="task-options-activity"><For each={activities().filter((item) => item.taskId === selected()!.id)}>{(item) => <p class="detail-activity">{item.summary} <time>{formatDate(item.occurredAt)}</time></p>}</For></div></details></div></details></div><Show when={selected()!.startPending}><p class="workspace-alert" role="status">Start outcome is unknown. Inspect OpenCode before retrying; Foreman has blocked duplicate session creation.</p><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void recoverStartClaim()}>I confirmed no session exists · clear start lock</button></Show><Show when={selected()!.lastError}><p class="workspace-alert" role="status">{selected()!.lastError}</p></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "pending"}><p class="form-note">The initial prompt delivery state is unknown. Inspect this session in OpenCode before taking another action.</p></Show><Show when={selected()!.sessionID}><section class="task-conversation" aria-label="OpenCode conversation"><div class="conversation-heading"><h3>Conversation</h3><span>OpenCode {runtimeStatus().version ?? "version unavailable"} · {conversationMessages().length} messages · {conversationPersistenceLabel()}</span><button class="text-button jump-latest-button" type="button" onClick={() => jumpToLatestMessage()}>↓ Latest message</button></div><Show when={liveProgress()}><div class={`live-progress ${liveProgressActive() ? "live-progress-active" : "live-progress-idle"}`} role="status" aria-live="polite"><Show when={liveProgressActive()}><span class="live-progress-dot"/></Show><Show when={!liveProgressActive()}><span class="live-progress-check">✓</span></Show><span>{liveProgress()}</span></div></Show><div class="conversation-scroll"><Show when={conversationMessages().length === 0}><p class="form-note">No conversation messages are available yet.</p></Show><For each={conversationMessages()}>{(message) => <article class={`conversation-message conversation-${message.role}`}><header><span class="conversation-avatar">{message.role === "assistant" ? "O" : "Y"}</span><strong>{message.role === "assistant" ? "OpenCode" : "You"}</strong><Show when={message.role === "assistant"}><small class="conversation-model">{message.model ? `${message.model.providerID} / ${message.model.id}` : "Model metadata unavailable"}</small></Show><time>{formatDate(message.createdAt)}</time></header><MessageParts message={message}/></article>}</For></div></section></Show><Show when={!selected()!.sessionID}><div class="detail-actions"><button class="button button-primary" disabled={runtimeStatus().status !== "connected" || selected()!.column !== "ready" || selected()!.startPending || runtimeBusy()} onClick={() => void startSelected()}>{runtimeBusy() ? "Starting…" : selected()!.startPending ? "Start outcome unknown" : "Start task"}</button><Show when={runtimeStatus().status !== "connected"}><button class="button button-quiet" onClick={() => props.onNavigate("/settings")}>Connect OpenCode</button></Show></div></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "failed"}><button class="button button-primary" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} onClick={() => void resendPrompt()}>Resend initial prompt</button></Show><Show when={selected()!.sessionID}><form class="follow-up-form" onSubmit={sendFollowUp}><div class="follow-up-composer"><textarea aria-label="Follow up in this session" required rows="1" maxlength="20000" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} value={followUpText()} onInput={(event) => setFollowUpText(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (followUpText().trim() && !runtimeBusy() && runtimeStatus().status === "connected") event.currentTarget.form?.requestSubmit() } }} placeholder="Message OpenCode... (Enter to send, Shift+Enter for newline)"/><span class="composer-hint">Enter to send | Shift+Enter for newline</span></div></form></Show></section></div></Show>
+    <Show when={selected() && !editing()}><div class="task-view" onClick={closeTaskOptionsOnOutsideClick} onTouchStart={handleTaskViewTouchStart} onTouchEnd={handleTaskViewTouchEnd} onTouchCancel={() => { pullRefreshStartY = undefined }}><section class="task-detail" role="region" aria-label="Task details"><div class="task-title-row"><div class="task-title-copy"><h2 id="detail-title">{selected()!.title}</h2></div><details class="task-options"><summary aria-label="Task options" title="Task options">...</summary><div class="task-options-menu"><button type="button" onClick={openEdit}>Edit task</button><button type="button" class="task-option-danger" disabled={!!selected()!.sessionID || !!selected()!.startPending} onClick={() => void deleteSelected()}>Delete task</button><button type="button" onClick={() => setSelected(undefined)}>Close task details</button><div class="task-options-divider"/><details class="task-options-section"><summary>Task information</summary><div class="task-metadata-content"><div class="detail-field"><span>Description</span><strong>{selected()!.description || "No description provided."}</strong></div><div class="detail-field"><span>Status</span><select aria-label="Task status" disabled={selected()!.column === "doing"} value={selected()!.column} onChange={(event) => void moveTask(selected()!, event.currentTarget.value as TaskColumn)}><option value="todo">Todo</option><option value="ready">Ready</option><option value="doing" disabled>Doing - runtime controlled</option><option value="done">Done</option></select></div><div class="detail-field"><span>Project directory</span><code>{selected()!.projectDirectory}</code></div><div class="detail-field"><span>Agent</span><strong>{selected()!.agent || "build"}</strong></div><div class="detail-field"><span>Model</span><strong>{selected()!.model ? selected()!.model!.providerID + " / " + selected()!.model!.id : "Not specified"}</strong></div><div class="detail-field"><span>OpenCode session</span><strong>{selected()!.sessionID || "Not started"}<Show when={selected()!.sessionID && runtimeStatus().sessionBaseUrl}><a class="session-open-link" href={runtimeStatus().sessionBaseUrl + "/" + encodeURIComponent(selected()!.sessionID!)} target="_blank" rel="noreferrer">Open in OpenCode</a></Show></strong></div><div class="detail-field"><span>Execution state</span><strong>{executionLabel(selected()!, runtimeStatus())}</strong></div><div class="detail-field"><span>Created</span><strong>{formatDate(selected()!.createdAt)}</strong></div></div></details><details class="task-options-section"><summary>Task activity <span class="task-activity-count">{activities().filter((item) => item.taskId === selected()!.id).length}</span></summary><div class="task-options-activity"><For each={activities().filter((item) => item.taskId === selected()!.id)}>{(item) => <p class="detail-activity">{item.summary} <time>{formatDate(item.occurredAt)}</time></p>}</For></div></details></div></details></div><Show when={selected()!.startPending}><p class="workspace-alert" role="status">Start outcome is unknown. Inspect OpenCode before retrying; Foreman has blocked duplicate session creation.</p><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void recoverStartClaim()}>I confirmed no session exists · clear start lock</button></Show><Show when={selected()!.lastError}><p class="workspace-alert" role="status">{selected()!.lastError}</p></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "pending"}><p class="form-note">The initial prompt delivery state is unknown. Inspect this session in OpenCode before taking another action.</p></Show><Show when={selected()!.sessionID}><section class="task-conversation" aria-label="OpenCode conversation"><div class="conversation-heading"><h3>Conversation</h3><span>OpenCode {runtimeStatus().version ?? "version unavailable"} · {conversationMessages().length} messages · {conversationPersistenceLabel()}</span><button class="text-button jump-latest-button" type="button" onClick={() => jumpToLatestMessage()}>↓ Latest message</button></div><Show when={liveProgress()}><div class={`live-progress ${liveProgressActive() ? "live-progress-active" : "live-progress-idle"}`} role="status" aria-live="polite"><Show when={liveProgressActive()}><span class="live-progress-dot"/></Show><Show when={!liveProgressActive()}><span class="live-progress-check">✓</span></Show><span>{liveProgress()}</span></div></Show><div class="conversation-scroll" onPointerDown={(event) => { if (event.target instanceof Element && event.target.closest("summary")) conversationAutoFollow = false }} onClick={(event) => { if (event.target instanceof Element && event.target.closest("summary")) conversationAutoFollow = false }} onWheel={(event) => { if (event.deltaY < 0) conversationAutoFollow = false }}><Show when={conversationMessages().length === 0}><p class="form-note">No conversation messages are available yet.</p></Show><Index each={conversationMessages()}>{(message) => <article class={`conversation-message conversation-${message().role}`}><header><span class="conversation-avatar">{message().role === "assistant" ? "O" : "Y"}</span><strong>{message().role === "assistant" ? "OpenCode" : "You"}</strong><Show when={message().role === "assistant"}><small class="conversation-model">{message().model?.providerID ?? ""} / {message().model?.id ?? ""}</small></Show><time>{formatDate(message().createdAt)}</time></header><MessageParts message={message()}/></article>}</Index></div></section></Show><Show when={!selected()!.sessionID}><div class="detail-actions"><button class="button button-primary" disabled={runtimeStatus().status !== "connected" || selected()!.column !== "ready" || selected()!.startPending || runtimeBusy()} onClick={() => void startSelected()}>{runtimeBusy() ? "Starting…" : selected()!.startPending ? "Start outcome unknown" : "Start task"}</button><Show when={runtimeStatus().status !== "connected"}><button class="button button-quiet" onClick={() => props.onNavigate("/settings")}>Connect OpenCode</button></Show></div></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "failed"}><button class="button button-primary" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} onClick={() => void resendPrompt()}>Resend initial prompt</button></Show><Show when={selected()!.sessionID}><form class="follow-up-form" onSubmit={sendFollowUp}><div class="follow-up-composer"><textarea aria-label="Follow up in this session" required rows="1" maxlength="20000" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} value={followUpText()} onInput={(event) => setFollowUpText(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (followUpText().trim() && !runtimeBusy() && runtimeStatus().status === "connected") event.currentTarget.form?.requestSubmit() } }} placeholder="Message OpenCode... (Enter to send, Shift+Enter for newline)"/><div class="follow-up-toolbar"><label class="follow-up-model-picker"><span>Model</span><select aria-label="Follow-up model" value={followUpModel()} disabled={runtimeBusy() || runtimeStatus().status !== "connected"} onChange={(event) => setFollowUpModel(event.currentTarget.value)}><option value="">Current session model</option><For each={availableModels()}>{(model) => <option value={JSON.stringify({ providerID: model.providerID, id: model.id })}>{model.providerName} / {model.name}</option>}</For></select></label><span class="composer-hint">Shift+Enter for newline</span><button class="follow-up-send" type="submit" aria-label="Send message" title="Send message" disabled={!followUpText().trim() || runtimeBusy() || runtimeStatus().status !== "connected"}>{runtimeBusy() ? <span class="button-spinner"/> : "?"}</button></div></div></form></Show></section></div></Show>
 
-    <Show when={showCreate() || editing()}><div class="detail-backdrop" role="presentation" onClick={() => { setShowCreate(false); setEditing(false) }}><section class="task-form-dialog" role="dialog" aria-modal="true" aria-labelledby="task-form-title" onClick={(event) => event.stopPropagation()}><div class="detail-head"><div><span class="eyebrow">WORK ITEM</span><h2 id="task-form-title">{editing() ? "Edit task" : "Create task"}</h2></div><button class="icon-button" aria-label="Close task form" onClick={() => { setShowCreate(false); setEditing(false) }}>×</button></div><form onSubmit={saveTask}><label>Task title<input required maxlength="200" autofocus value={formTitle()} onInput={(event) => setFormTitle(event.currentTarget.value)} placeholder="What needs to be done?"/></label><label>Description<textarea rows="4" value={formDescription()} onInput={(event) => setFormDescription(event.currentTarget.value)} placeholder="Describe the intent and expected outcome…"/></label><label>Project folder<input required value={formProject()} onInput={(event) => setFormProject(event.currentTarget.value)} list="project-directories" placeholder="C:\\work\\project"/><datalist id="project-directories"><For each={projects()}>{(project) => <option value={project.directory}>{project.name}</option>}</For></datalist></label><label>Project name<input value={formProjectName()} onInput={(event) => setFormProjectName(event.currentTarget.value)} placeholder="Optional display name"/></label><label>Agent<input value={formAgent()} onInput={(event) => setFormAgent(event.currentTarget.value)} placeholder="build"/></label><div class="form-two-columns"><label>Model provider ID<input value={formProvider()} onInput={(event) => setFormProvider(event.currentTarget.value)} placeholder="Optional provider"/></label><label>Model ID<input value={formModel()} onInput={(event) => setFormModel(event.currentTarget.value)} placeholder="Optional model"/></label></div><p class="form-note">Tasks are saved locally. Moving a task to Ready does not start an OpenCode session.</p><div class="detail-actions"><button class="button button-primary" type="submit" disabled={saving()}>{saving() ? "Saving…" : editing() ? "Save changes" : "Create task"}</button><button class="button button-quiet" type="button" onClick={() => { setShowCreate(false); setEditing(false) }}>Cancel</button></div></form></section></div></Show>
+    <Show when={showCreate() || editing()}><div class="detail-backdrop" role="presentation" onClick={() => { setShowCreate(false); setEditing(false) }}><section class="task-form-dialog" role="dialog" aria-modal="true" aria-labelledby="task-form-title" onClick={(event) => event.stopPropagation()}><div class="detail-head"><div><span class="eyebrow">WORK ITEM</span><h2 id="task-form-title">{editing() ? "Edit task" : "Create task"}</h2></div><button class="icon-button" aria-label="Close task form" onClick={() => { setShowCreate(false); setEditing(false) }}>×</button></div><form onSubmit={saveTask}><label>Task title<input required maxlength="200" autofocus value={formTitle()} onInput={(event) => setFormTitle(event.currentTarget.value)} placeholder="What needs to be done?"/></label><label>Description<textarea rows="4" value={formDescription()} onInput={(event) => setFormDescription(event.currentTarget.value)} placeholder="Describe the intent and expected outcome…"/></label><label>Project folder<input required value={formProject()} onInput={(event) => setFormProject(event.currentTarget.value)} list="project-directories" placeholder="C:\\work\\project"/><datalist id="project-directories"><For each={projects()}>{(project) => <option value={project.directory}>{project.name}</option>}</For></datalist></label><label>Project name<input value={formProjectName()} onInput={(event) => setFormProjectName(event.currentTarget.value)} placeholder="Optional display name"/></label><label>Agent<input value={formAgent()} onInput={(event) => setFormAgent(event.currentTarget.value)} placeholder="build"/></label><label>Model override (optional)<select aria-label="Task model override" value={formProvider() && formModel() ? JSON.stringify({ providerID: formProvider(), id: formModel() }) : ""} onChange={(event) => { if (!event.currentTarget.value) { setFormProvider(""); setFormModel(""); return }; const selectedModel = JSON.parse(event.currentTarget.value) as ModelReference; setFormProvider(selectedModel.providerID); setFormModel(selectedModel.id) }}><option value="">Use Foreman default / OpenCode default</option><Show when={formProvider() && formModel() && !availableModels().some((model) => model.providerID === formProvider() && model.id === formModel())}><option value={JSON.stringify({ providerID: formProvider(), id: formModel() })}>{formProvider()} / {formModel()} (saved override)</option></Show><For each={availableModels()}>{(model) => <option value={JSON.stringify({ providerID: model.providerID, id: model.id })}>{model.providerName} / {model.name}</option>}</For></select></label><p class="form-note">A task override wins over the Foreman default. Moving a task to Ready does not start an OpenCode session.</p><div class="detail-actions"><button class="button button-primary" type="submit" disabled={saving()}>{saving() ? "Saving…" : editing() ? "Save changes" : "Create task"}</button><button class="button button-quiet" type="button" onClick={() => { setShowCreate(false); setEditing(false) }}>Cancel</button></div></form></section></div></Show>
   </>
 }

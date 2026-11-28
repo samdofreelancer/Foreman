@@ -108,8 +108,12 @@ describe("standalone workspace API", () => {
 
   it("exposes runtime connection and explicit task execution routes behind same-origin CSRF", async () => {
     let runtimeStatus: Record<string, unknown> = { status: "disconnected" }
+    let savedDefaultModel: { providerID: string; id: string } | undefined
     const runtime = {
       get status() { return runtimeStatus },
+      get defaultModel() { return savedDefaultModel },
+      listModels: vi.fn(async () => ({ models: [{ providerID: "opencode", providerName: "OpenCode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" }], openCodeDefaultModel: { providerID: "opencode", id: "seaglass-alpha-free" } })),
+      setDefaultModel: vi.fn(async (model?: { providerID: string; id: string }) => { savedDefaultModel = model }),
       connect: vi.fn(async () => { runtimeStatus = { status: "connected", mode: "managed", version: "2.4.2" }; return runtimeStatus }),
       disconnect: vi.fn(async () => { runtimeStatus = { status: "disconnected" } }),
       close: vi.fn(async () => undefined),
@@ -123,13 +127,26 @@ describe("standalone workspace API", () => {
     expect(await (await request("/api/runtime")).json()).toMatchObject({ runtime: { status: "disconnected" } })
     expect((await request("/api/runtime/connect", "POST", { mode: "managed", executable: "opencode" })).status).toBe(200)
     expect(runtime.connect).toHaveBeenCalledWith({ mode: "managed", executable: "opencode" })
+    expect(await (await request("/api/runtime/models")).json()).toMatchObject({ models: [{ id: "seaglass-alpha-free" }] })
+    expect((await request("/api/runtime/model-settings", "PUT", { defaultModel: { providerID: "opencode", id: "seaglass-alpha-free" } })).status).toBe(200)
+    expect(savedDefaultModel).toEqual({ providerID: "opencode", id: "seaglass-alpha-free" })
+    expect((await request("/api/runtime/model-settings", "PUT", { defaultModel: { providerID: "opencode" } })).status).toBe(400)
+    expect((await request("/api/runtime/model-settings", "PUT", { defaultModel: null })).status).toBe(200)
+    expect(savedDefaultModel).toBeUndefined()
     const created = await request("/api/tasks", "POST", { title: "Execute", projectDirectory: "/work/a" })
     const { task } = await created.json() as { task: { id: string } }
+    await request(`/api/tasks/${task.id}`, "PATCH", { model: { providerID: "anthropic", id: "claude-sonnet" } })
+    expect((await (await request("/api/tasks")).json()).tasks[0].model).toEqual({ providerID: "anthropic", id: "claude-sonnet" })
+    await request(`/api/tasks/${task.id}`, "PATCH", { model: null })
+    expect((await (await request("/api/tasks")).json()).tasks[0].model).toBeUndefined()
     await request(`/api/tasks/${task.id}`, "PATCH", { column: "ready" })
     expect(await (await request(`/api/tasks/${task.id}/start`, "POST", {})).json()).toMatchObject({ result: { kind: "started", sessionId: "ses-1" } })
     expect(await (await request(`/api/tasks/${task.id}/resend`, "POST", {})).json()).toMatchObject({ result: { kind: "resent" } })
     expect(await (await request(`/api/tasks/${task.id}/follow-up`, "POST", { text: "Continue" })).json()).toMatchObject({ result: { kind: "followed-up", text: "Continue" } })
-    expect(execution.followUp).toHaveBeenCalledWith(task.id, "Continue")
+    expect(execution.followUp).toHaveBeenCalledWith(task.id, "Continue", undefined)
+    expect((await request(`/api/tasks/${task.id}/follow-up`, "POST", { text: "Retry", model: { providerID: "anthropic", id: "claude-sonnet" } })).status).toBe(200)
+    expect(execution.followUp).toHaveBeenLastCalledWith(task.id, "Retry", { providerID: "anthropic", id: "claude-sonnet" })
+    expect((await request(`/api/tasks/${task.id}/follow-up`, "POST", { text: "Bad model", model: { providerID: "anthropic" } })).status).toBe(400)
     expect((await request(`/api/tasks/${task.id}/follow-up`, "POST", {})).status).toBe(400)
     expect((await request("/api/runtime/disconnect", "POST")).status).toBe(200)
     expect(runtime.disconnect).toHaveBeenCalledTimes(1)

@@ -1,6 +1,6 @@
-import type { ExecutionEventRepository, RuntimeConnectionSettings, RuntimeSettingsRepository, TaskRepository } from "../application/ports/repositories"
+import type { ExecutionEventRepository, ModelReference, ModelSettingsRepository, RuntimeConnectionSettings, RuntimeSettingsRepository, TaskRepository } from "../application/ports/repositories"
 import type { TaskExecutionService } from "../application/task-execution"
-import type { OpenCodeGateway, RuntimeEvent } from "../application/ports/opencode-gateway"
+import type { OpenCodeGateway, RuntimeEvent, RuntimeModel } from "../application/ports/opencode-gateway"
 import { ConnectionSupervisor, type ConnectionState } from "../adapters/opencode/connection-supervisor"
 import { createDefaultSecretStore } from "../adapters/opencode/secret-store"
 import { RuntimeConnection } from "../adapters/opencode/runtime-connection"
@@ -31,17 +31,20 @@ export class ForemanRuntimeController {
   private supervisor?: ConnectionSupervisor
   private readonly eventListeners = new Set<(event: RuntimeEvent) => void>()
   private readonly executionEvents?: ExecutionEventRepository
+  private readonly modelSettings?: ModelSettingsRepository
   private readonly conversationPersistence?: ConversationPersistenceService
 
   constructor(private readonly tasks: TaskRepository, private readonly execution: TaskExecutionService, options: {
     connection?: RuntimeConnection
     secrets?: SecretStore & { readonly storageMode?: string }
     settings?: RuntimeSettingsRepository
+    modelSettings?: ModelSettingsRepository
     executionEvents?: ExecutionEventRepository
     conversations?: ConversationRepository
   } = {}) {
     this.secrets = options.secrets ?? createDefaultSecretStore()
     this.settingsRepository = options.settings
+    this.modelSettings = options.modelSettings
     this.executionEvents = options.executionEvents
     if (options.conversations) {
       options.conversations.markAllDegraded(Date.now())
@@ -76,6 +79,26 @@ export class ForemanRuntimeController {
     if (!settings) return undefined
     const { secretRef: _secretRef, ...safe } = settings
     return safe
+  }
+
+  get defaultModel(): ModelReference | undefined { return this.modelSettings?.getDefaultModel() }
+
+  async listModels(): Promise<{ models: RuntimeModel[]; defaultModel?: ModelReference; openCodeDefaultModel?: ModelReference }> {
+    const gateway = this.activeGateway
+    if (!gateway) throw new Error("Connect OpenCode to discover available models")
+    const [models, openCodeDefaultModel] = await Promise.all([gateway.listModels(), gateway.defaultModel()])
+    return { models, defaultModel: this.defaultModel, ...(openCodeDefaultModel ? { openCodeDefaultModel } : {}) }
+  }
+
+  async setDefaultModel(model: ModelReference | undefined): Promise<void> {
+    if (!this.modelSettings) throw new Error("Model settings storage is unavailable")
+    if (model) {
+      const gateway = this.activeGateway
+      if (!gateway) throw new Error("Connect OpenCode before selecting a model")
+      const models = await gateway.listModels()
+      if (!models.some((item) => item.providerID === model.providerID && item.id === model.id)) throw new Error("The selected model is not available from the connected OpenCode runtime")
+    }
+    this.modelSettings.saveDefaultModel(model)
   }
 
   async connect(input: RuntimeConnectInput): Promise<RuntimeStatus> {

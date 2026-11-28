@@ -7,7 +7,7 @@ test("launches independently and renders the Board without OpenCode", async ({ p
   await expect(page.getByText("OpenCode disconnected").first()).toBeVisible()
   await expect(page.getByText("Local app running")).toBeVisible()
   const health = await page.request.get("/api/health")
-  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 5 }, runtime: { status: "disconnected" } })
+  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 6 }, runtime: { status: "disconnected" } })
   await expect(page.getByText("Plan and track work by task, not by chat session.")).toBeVisible()
 })
 
@@ -146,12 +146,13 @@ test("filters tasks across projects and supports keyboard task opening", async (
 
 test("opens task details as a full-workspace chat and sends follow-up to its linked session", async ({ page, isMobile }) => {
   let startedTaskId = ""
-  let followUpPayload: { text?: string } | undefined
+  let followUpPayload: { text?: string; model?: { providerID: string; id: string } } | undefined
   let releaseFollowUp!: () => void
   let failFollowUp = false
   await page.route("**/api/runtime", (route) => route.fulfill({
     status: 200, contentType: "application/json", body: JSON.stringify({ runtime: { status: "connected", mode: "managed", version: "2.4.2", sessionBaseUrl: "http://127.0.0.1:4096/server/aHR0cDovLzEyNy4wLjAuMTo0MDk2/session" } }),
   }))
+  await page.route("**/api/runtime/models", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ models: [{ providerID: "anthropic", providerName: "Anthropic", id: "claude-sonnet", name: "Claude Sonnet" }, { providerID: "openai", providerName: "OpenAI", id: "gpt-6-codex", name: "GPT-6 Codex" }] }) }))
   await page.route("**/api/tasks", async (route) => {
     if (route.request().method() !== "GET") return route.continue()
     const response = await route.fetch()
@@ -169,7 +170,9 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
       payload.task = { ...payload.task, column: "doing", sessionID: "ses-e2e", initialPromptState: "sent", startedAt: Date.now() }
       payload.persistence = { status: "persisted", lastCommittedSequence: 1, updatedAt: Date.now() }
       payload.messages = [
-        { id: "msg-user-e2e", role: "user", text: "Run the task", createdAt: Date.now() - 1000 },
+        { id: "msg-user-e2e", role: "user", text: "Tìm hiểu về agentic", createdAt: Date.now() - 5000 },
+        { id: "msg-assistant-agentic", role: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Agentic systems combine reasoning, planning and tool use.", parts: [{ type: "text", text: "Agentic systems combine reasoning, planning and tool use." }], createdAt: Date.now() - 4500 },
+        { id: "msg-user-sse", role: "user", text: "research về SSE", createdAt: Date.now() - 4000 },
         { id: "msg-assistant-tool-read", role: "assistant", finish: "tool-calls", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Inspecting the source tree…", parts: [
           { type: "tool", id: "tool-read-1", name: "read", status: "completed", input: { filePath: "src/server.ts" }, output: "export async function startServer() {\\n  return app.listen()\\n}", startedAt: Date.now() - 1800, finishedAt: Date.now() - 1200 },
         ], createdAt: Date.now() - 1500 },
@@ -179,8 +182,12 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
         { id: "msg-assistant-final", role: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```", parts: [
           { type: "text", text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```" },
         ], createdAt: Date.now() },
-        { id: "msg-live-e2e", role: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Streaming output", parts: [{ type: "text", text: "Streaming output" }], createdAt: Date.now() },
-        ...(followUpPayload?.text ? [{ id: "msg-follow-up-e2e", role: "user", text: followUpPayload.text, createdAt: Date.now() }] : []),
+        ...(followUpPayload?.text ? [
+          { id: "msg-follow-up-e2e", role: "user", text: followUpPayload.text, createdAt: Date.now() },
+          { id: "msg-follow-up-tool-e2e", role: "assistant", finish: "tool-calls", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "", parts: [
+            { type: "tool", id: "tool-follow-up-e2e", name: "bash", status: "running", input: { command: "npm test" }, output: "Running follow-up tool output.\\n".repeat(80), startedAt: Date.now() },
+          ], createdAt: Date.now() + 1 },
+        ] : []),
       ]
       payload.executionEvents = [
         { id: "event-started", taskId: startedTaskId, sessionId: "ses-e2e", type: "session.execution.started", occurredAt: Date.now() - 3000 },
@@ -196,7 +203,7 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { kind: "started", sessionId: "ses-e2e" } }) })
   })
   await page.route("**/api/tasks/*/follow-up", async (route) => {
-    followUpPayload = route.request().postDataJSON() as { text?: string }
+    followUpPayload = route.request().postDataJSON() as { text?: string; model?: { providerID: string; id: string } }
     await new Promise<void>((resolve) => { releaseFollowUp = resolve })
     await route.fulfill(failFollowUp
       ? { status: 503, contentType: "application/json", body: JSON.stringify({ error: { message: "OpenCode runtime unavailable" } }) }
@@ -218,12 +225,12 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect(page.locator(".task-title-row .task-project")).toHaveCount(0)
   await expect(page.getByText("TASK DETAILS", { exact: true })).toHaveCount(0)
   await expect(page.locator(".detail-description")).toHaveCount(0)
-  await expect(page.locator(".conversation-assistant")).toHaveCount(1)
+  await expect(page.locator(".conversation-assistant")).toHaveCount(2)
   await expect(page.locator(".execution-group")).toHaveCount(1)
   await expect(page.locator(".execution-group > summary")).toContainText("2 operations")
-  await expect(page.locator(".conversation-assistant")).toContainText("All 22 tests pass.")
-  await expect(page.locator(".conversation-assistant")).not.toContainText("Inspecting the source tree")
-  await expect(page.locator(".conversation-assistant")).not.toContainText("Running the tests")
+  await expect(page.locator(".conversation-assistant").last()).toContainText("All 22 tests pass.")
+  await expect(page.locator(".conversation-assistant").last()).not.toContainText("Inspecting the source tree")
+  await expect(page.locator(".conversation-assistant").last()).not.toContainText("Running the tests")
   await page.locator(".task-options").getByLabel("Task options").click()
   await page.locator(".task-options").getByRole("button", { name: "Close task details" }).click()
   await page.reload()
@@ -276,7 +283,7 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect.poll(() => conversation.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
   await expect.poll(() => conversation.evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true)
   const latestConversationMessage = conversation.locator(".conversation-message").last()
-  await conversation.evaluate((element) => { element.scrollTop = 0 })
+  await conversation.evaluate((element) => { element.dispatchEvent(new WheelEvent("wheel", { deltaY: -500, bubbles: true })); element.scrollTop = 0 })
   await expect.poll(() => conversation.evaluate((element) => element.scrollTop)).toBe(0)
   const drawerScrollBeforeConversationJump = await detailPanel.evaluate((element) => element.scrollTop)
   await page.locator(".jump-latest-button").click()
@@ -289,18 +296,33 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("All 22 tests pass.")
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("Streaming output from OpenCode")
   await expect(page.locator(".conversation-heading")).toContainText("Pending save to Foreman")
-  const executionGroup = page.locator(".execution-group")
-  await executionGroup.locator(":scope > summary").click()
+  const targetMessage = conversation.locator(".conversation-message").filter({ hasText: "2 operations" })
+  await targetMessage.waitFor()
+  await conversation.evaluate((element, target) => { const message = element.querySelector(target) as HTMLElement; element.scrollTop = message.getBoundingClientRect().top - element.getBoundingClientRect().top + element.scrollTop - 45 }, ".conversation-message:nth-of-type(4)")
+  const executionGroup = targetMessage.locator(".execution-group")
+  const executionSummary = executionGroup.locator(":scope > summary")
+  await executionSummary.evaluate((element) => { const container = element.closest(".conversation-scroll") as HTMLElement; const bounds = container.getBoundingClientRect(); container.scrollTop += element.getBoundingClientRect().top - bounds.top - 24 })
+  await expect(executionSummary).toBeInViewport()
+  const scrollBeforeClick = await conversation.evaluate((element) => element.scrollTop)
+  await executionSummary.click()
   await expect(executionGroup).toHaveJSProperty("open", true)
-  const firstTool = page.locator(".tool-execution").first()
-  await firstTool.locator(":scope > summary").click()
+  await expect.poll(() => conversation.evaluate((element, expected) => Math.abs(element.scrollTop - expected), scrollBeforeClick)).toBeLessThanOrEqual(2)
+  const firstTool = targetMessage.locator(".tool-execution").first()
+  const firstToolSummary = firstTool.locator(":scope > summary")
+  await firstToolSummary.evaluate((element) => { const container = element.closest(".conversation-scroll") as HTMLElement; const bounds = container.getBoundingClientRect(); container.scrollTop += element.getBoundingClientRect().top - bounds.top - 24 })
+  const targetTopBeforeClick = await targetMessage.evaluate((element) => element.getBoundingClientRect().top)
+  const scrollBeforeToolClick = await conversation.evaluate((element) => element.scrollTop)
+  await firstToolSummary.click()
   await expect(firstTool).toHaveJSProperty("open", true)
+  await expect.poll(() => conversation.evaluate((element, expected) => Math.abs(element.scrollTop - expected), scrollBeforeToolClick)).toBeLessThanOrEqual(2)
   // A transcript refresh must not reset user-controlled disclosure state.
   await page.waitForTimeout(3_500)
+  await expect.poll(() => conversation.evaluate((element, expected) => Math.abs(element.scrollTop - expected), scrollBeforeToolClick)).toBeLessThanOrEqual(2)
+  await expect.poll(() => targetMessage.evaluate((element, expected) => Math.abs(element.getBoundingClientRect().top - expected), targetTopBeforeClick)).toBeLessThanOrEqual(2)
   await expect(executionGroup).toHaveJSProperty("open", true)
   await expect(firstTool).toHaveJSProperty("open", true)
   await expect(page.getByRole("heading", { name: "Migration verification" })).toBeVisible()
-  await expect(page.locator('.conversation-message:not(.conversation-live) .conversation-model')).toContainText('anthropic / claude-sonnet-4-5')
+  await expect(page.locator('.conversation-message:not(.conversation-live) .conversation-model').first()).toContainText('anthropic / claude-sonnet-4-5')
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("OpenCode 2.4.2")
   await expect(page.getByRole("heading", { name: "Remaining gaps" })).toBeVisible()
   await expect(page.getByRole("list")).toContainText("Corrupt database startup")
@@ -322,12 +344,16 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await metadata.locator("summary").click()
   await taskOptions.getByLabel("Task options").click()
   const composer = page.getByLabel("Follow up in this session")
+  await page.getByLabel("Follow-up model").selectOption(JSON.stringify({ providerID: "openai", id: "gpt-6-codex" }))
+  await page.locator(".conversation-scroll").evaluate((element) => { element.scrollTop = 0 })
+  await expect.poll(() => page.locator(".conversation-scroll").evaluate((element) => element.scrollTop)).toBe(0)
   await composer.fill("Add regression tests")
   await composer.press("Shift+Enter")
   await expect(composer).toHaveValue("Add regression tests\n")
   await composer.fill("Add regression tests")
   await composer.press("Enter")
-  expect(followUpPayload).toEqual({ text: "Add regression tests" })
+  await expect.poll(() => page.locator(".conversation-scroll").evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2)).toBe(true)
+  expect(followUpPayload).toEqual({ text: "Add regression tests", model: { providerID: "openai", id: "gpt-6-codex" } })
   await expect(page.locator(".live-progress")).toBeVisible()
   await expect(page.locator(".live-progress")).toHaveCount(1)
   await expect(composer).toBeDisabled()
@@ -336,6 +362,8 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect(page.locator(".live-progress")).toBeVisible()
   await expect(page.locator(".live-progress")).toHaveCount(1)
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("Add regression tests")
+  await expect(page.locator(".conversation-scroll")).toContainText("Running follow-up tool output")
+  await expect.poll(() => page.locator(".conversation-scroll").evaluate((element) => element.scrollTop + element.clientHeight >= element.scrollHeight - 2), { timeout: 6000 }).toBe(true)
   failFollowUp = true
   await composer.fill("This request should fail")
   await composer.press("Enter")
@@ -464,7 +492,7 @@ test("shows independent Foreman, SQLite and OpenCode health on Settings", async 
   }) }))
   await page.route("**/api/health", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     status: "ok", server: { status: "ready", uptimeSeconds: 120, nodeVersion: "v22.23.5" },
-    database: { status: "ready", schemaVersion: 5 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
+    database: { status: "ready", schemaVersion: 6 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
   }) }))
   await page.goto("/settings")
   await expect(page.getByRole("heading", { name: "Application health" })).toBeVisible()
@@ -476,13 +504,54 @@ test("shows independent Foreman, SQLite and OpenCode health on Settings", async 
   await expect(page.getByRole("button", { name: "Reconnect saved runtime" })).toBeDisabled()
 })
 
+test("discovers models, saves a Foreman default and offers task-level model overrides", async ({ page }) => {
+  const selectedDefault = { providerID: "anthropic", id: "claude-sonnet-4-5" }
+  let savedModel: unknown
+  let createdTask: Record<string, unknown> | undefined
+  await page.route("**/api/runtime", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+    runtime: { status: "connected", mode: "external", version: "2.4.2" },
+  }) }))
+  await page.route("**/api/runtime/models", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
+    models: [
+      { providerID: "anthropic", providerName: "Anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      { providerID: "opencode", providerName: "OpenCode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" },
+    ],
+    openCodeDefaultModel: { providerID: "opencode", id: "seaglass-alpha-free" },
+  }) }))
+  await page.route("**/api/runtime/model-settings", async (route) => {
+    savedModel = (route.request().postDataJSON() as { defaultModel: unknown }).defaultModel
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ defaultModel: savedModel }) })
+  })
+  await page.goto("/settings")
+  await expect(page.getByLabel("Foreman default model")).toContainText("Claude Sonnet 4.5")
+  await page.getByLabel("Foreman default model").selectOption(JSON.stringify(selectedDefault))
+  await page.getByRole("button", { name: "Save model preference" }).click()
+  expect(savedModel).toEqual(selectedDefault)
+
+  await page.goto("/board")
+  await page.getByRole("button", { name: "New task" }).click()
+  await page.getByLabel("Task title").fill("Use a selected model")
+  await page.getByLabel("Project folder").fill("C:\\work\\model-e2e")
+  await page.getByLabel("Task model override").selectOption(JSON.stringify({ providerID: "opencode", id: "seaglass-alpha-free" }))
+  await page.route("**/api/tasks", async (route) => {
+    if (route.request().method() !== "POST") return route.continue()
+    createdTask = route.request().postDataJSON() as Record<string, unknown>
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ task: {
+      id: "task-model-e2e", title: "Use a selected model", projectDirectory: "C:\\work\\model-e2e", column: "todo", createdAt: 1, updatedAt: 1,
+      model: (createdTask.model as object),
+    } }) })
+  })
+  await page.getByRole("button", { name: "Create task" }).click()
+  await expect.poll(() => createdTask?.model).toEqual({ providerID: "opencode", id: "seaglass-alpha-free" })
+})
+
 test("downloads a backup and requires a verified preview plus confirmation before restore", async ({ page }) => {
   let confirmedToken = ""
   await page.route("**/api/backup", (route) => route.fulfill({ status: 200, contentType: "application/vnd.foreman.backup", body: Buffer.from("FOREMAN-BACKUP-TEST") }))
   await page.route("**/api/backup/preview", async (route) => {
     expect(route.request().headers()["content-type"]).toContain("application/vnd.foreman.backup")
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ preview: {
-      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 5, databaseBytes: 4096 },
+      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 6, databaseBytes: 4096 },
       counts: { tasks: 12, projects: 3, activities: 48 }, expiresInSeconds: 600,
     } }) })
   })

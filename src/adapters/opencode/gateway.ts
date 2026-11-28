@@ -51,6 +51,22 @@ export class OpenCodeGatewayAdapter implements OpenCodeGateway {
     return (await this.client.project.list()).map((project) => ({ directory: project.canonical, name: project.name ?? undefined }))
   }
 
+  async listModels() {
+    const [providers, models] = await Promise.all([this.client.provider.list(), this.client.model.list({ types: ["chat"] })])
+    const providerNames = new Map(providers.data.map((provider) => [provider.id, provider.name]))
+    return models.data.map((model) => ({
+      providerID: model.providerID,
+      providerName: providerNames.get(model.providerID) ?? model.providerID,
+      id: model.id,
+      name: model.name,
+    })).sort((a, b) => a.providerName.localeCompare(b.providerName) || a.name.localeCompare(b.name))
+  }
+
+  async defaultModel() {
+    const result = await this.client.model.default()
+    return result.data ? { providerID: result.data.providerID, id: result.data.id } : undefined
+  }
+
   async createSession(input: { directory: string; title: string; agent?: string; model?: { providerID: string; id: string } }): Promise<RuntimeSession> {
     const session = await this.client.session.create({ title: input.title, agent: input.agent, model: input.model, location: { directory: input.directory } })
     return mapSession(session)
@@ -60,7 +76,8 @@ export class OpenCodeGatewayAdapter implements OpenCodeGateway {
     await this.client.session.prompt({ sessionID: input.sessionId, text: input.text })
   }
 
-  async sendFollowUp(input: { sessionId: string; text: string }) {
+  async sendFollowUp(input: { sessionId: string; text: string; model?: { providerID: string; id: string } }) {
+    if (input.model) await this.client.session.switchModel({ sessionID: input.sessionId, model: input.model })
     await this.client.session.prompt({ sessionID: input.sessionId, text: input.text, delivery: "queue" })
   }
 

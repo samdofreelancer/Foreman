@@ -4,10 +4,19 @@ import { createOpenCodeClient, OpenCodeGatewayAdapter, validateOpenCodeEndpoint 
 function fakeClient() {
   return {
     server: { info: vi.fn().mockResolvedValue({ version: "2.4.2" }) },
+    provider: { list: vi.fn().mockResolvedValue({ data: [{ id: "anthropic", name: "Anthropic" }, { id: "opencode", name: "OpenCode" }] }) },
+    model: {
+      list: vi.fn().mockResolvedValue({ data: [
+        { providerID: "opencode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" },
+        { providerID: "anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+      ] }),
+      default: vi.fn().mockResolvedValue({ data: { providerID: "opencode", id: "seaglass-alpha-free" } }),
+    },
     project: { list: vi.fn().mockResolvedValue([{ canonical: "C:\\work\\demo", name: "demo" }]) },
     session: {
       create: vi.fn().mockResolvedValue({ id: "ses-1", title: "Build", location: { directory: "C:\\work\\demo" } }),
       prompt: vi.fn().mockResolvedValue({}),
+      switchModel: vi.fn().mockResolvedValue(undefined),
       interrupt: vi.fn().mockResolvedValue({}),
       get: vi.fn().mockResolvedValue({ id: "ses-1", title: "Build", location: { directory: "C:\\work\\demo" }, time: { idle: 1 } }),
       context: vi.fn().mockResolvedValue([
@@ -63,11 +72,25 @@ describe("OpenCodeGatewayAdapter", () => {
     expect(client.session.create).toHaveBeenCalledWith({ title: "Build", agent: "build", model: { providerID: "anthropic", id: "sonnet" }, location: { directory: "C:\\work\\demo" } })
     await gateway.sendPrompt({ sessionId: "ses-1", text: "Start" })
     await gateway.sendFollowUp({ sessionId: "ses-1", text: "Continue" })
+    await gateway.sendFollowUp({ sessionId: "ses-1", text: "Try another provider", model: { providerID: "anthropic", id: "claude-sonnet" } })
     await gateway.interrupt("ses-1")
     expect(client.session.prompt).toHaveBeenNthCalledWith(1, { sessionID: "ses-1", text: "Start" })
     expect(client.session.prompt).toHaveBeenNthCalledWith(2, { sessionID: "ses-1", text: "Continue", delivery: "queue" })
+    expect(client.session.switchModel).toHaveBeenCalledWith({ sessionID: "ses-1", model: { providerID: "anthropic", id: "claude-sonnet" } })
+    expect(client.session.prompt).toHaveBeenNthCalledWith(3, { sessionID: "ses-1", text: "Try another provider", delivery: "queue" })
     expect(client.session.interrupt).toHaveBeenCalledWith({ sessionID: "ses-1" })
     expect(await gateway.readSession("ses-1")).toMatchObject({ id: "ses-1" })
+  })
+
+  it("discovers chat models with provider display names and reads OpenCode's configured default", async () => {
+    const client = fakeClient()
+    const gateway = new OpenCodeGatewayAdapter(client as never)
+    expect(await gateway.listModels()).toEqual([
+      { providerID: "anthropic", providerName: "Anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+      { providerID: "opencode", providerName: "OpenCode", id: "seaglass-alpha-free", name: "Seaglass Alpha Free" },
+    ])
+    expect(await gateway.defaultModel()).toEqual({ providerID: "opencode", id: "seaglass-alpha-free" })
+    expect(client.model.list).toHaveBeenCalledWith({ types: ["chat"] })
   })
 
   it("reads ordered assistant text and tool execution parts while excluding reasoning and redacting secrets", async () => {

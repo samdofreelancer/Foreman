@@ -74,6 +74,12 @@ export type RuntimeConnectionSettings = {
   updatedAt: number
 }
 
+export type ModelReference = { providerID: string; id: string }
+export interface ModelSettingsRepository {
+  getDefaultModel(): ModelReference | undefined
+  saveDefaultModel(model: ModelReference | undefined): void
+}
+
 export interface RuntimeSettingsRepository {
   get(): RuntimeConnectionSettings | undefined
   save(settings: RuntimeConnectionSettings): void

@@ -7,7 +7,7 @@ import { RuntimeConnection, type ManagedProcessPort } from "../src/adapters/open
 function fakeGateway(): OpenCodeGateway {
   return {
     health: vi.fn().mockResolvedValue({ connected: true, version: "2.4.2" }),
-    listProjects: vi.fn(), createSession: vi.fn(), sendPrompt: vi.fn(), sendFollowUp: vi.fn(), interrupt: vi.fn(),
+    listProjects: vi.fn(), listModels: vi.fn().mockResolvedValue([]), defaultModel: vi.fn().mockResolvedValue(undefined), createSession: vi.fn(), sendPrompt: vi.fn(), sendFollowUp: vi.fn(), interrupt: vi.fn(),
     readSession: vi.fn(), listPendingPermissions: vi.fn(), replyPermission: vi.fn(), listPendingQuestions: vi.fn(),
     replyQuestion: vi.fn(), subscribeEvents: vi.fn(),
   }

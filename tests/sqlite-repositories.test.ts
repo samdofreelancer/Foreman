@@ -11,6 +11,7 @@ import { SqliteTaskRepository } from "../src/adapters/persistence/sqlite/task-re
 import { SqliteProjectRepository } from "../src/adapters/persistence/sqlite/project-repository"
 import { SqliteActivityRepository } from "../src/adapters/persistence/sqlite/activity-repository"
 import { SqliteRuntimeSettingsRepository } from "../src/adapters/persistence/sqlite/runtime-settings-repository"
+import { SqliteModelSettingsRepository } from "../src/adapters/persistence/sqlite/model-settings-repository"
 import { SqliteExecutionEventRepository } from "../src/adapters/persistence/sqlite/execution-event-repository"
 import { createActivityEvent } from "../src/domain/activity"
 
@@ -43,7 +44,7 @@ describe("SQLite persistence", () => {
     tasks.create(task)
     activities.append(activity)
 
-    expect(db.schemaVersion()).toBe(5)
+    expect(db.schemaVersion()).toBe(6)
     expect(projects.getById(project.id)).toEqual(project)
     expect(tasks.getById(task.id)).toEqual(task)
     expect(activities.listForTask(task.id)).toEqual([activity])
@@ -103,6 +104,17 @@ describe("SQLite persistence", () => {
     expect(JSON.stringify(raw)).not.toContain("actual-password")
     settings.save({ mode: "managed", executable: "C:/tools/opencode-2.4.2.exe", credentialRequired: false, autoConnect: false, updatedAt: 43 })
     expect(settings.get()).toMatchObject({ mode: "managed", executable: "C:/tools/opencode-2.4.2.exe", autoConnect: false })
+  })
+
+  it("persists and clears the Foreman default model independently of runtime connection settings", () => {
+    const db = database()
+    const settings = new SqliteModelSettingsRepository(db)
+    expect(settings.getDefaultModel()).toBeUndefined()
+    settings.saveDefaultModel({ providerID: "opencode", id: "seaglass-alpha-free" })
+    expect(settings.getDefaultModel()).toEqual({ providerID: "opencode", id: "seaglass-alpha-free" })
+    settings.saveDefaultModel(undefined)
+    expect(settings.getDefaultModel()).toBeUndefined()
+    expect(() => settings.saveDefaultModel({ providerID: " ", id: "model" })).toThrow(/valid provider/i)
   })
 
   it("enforces a unique session id across tasks and immutable task session links", async () => {
@@ -217,11 +229,11 @@ describe("SQLite persistence", () => {
   it("opens a migrated database in read-only mode without changing its schema", () => {
     const db = database()
     const path = db.path
-    expect(db.schemaVersion()).toBe(5)
+    expect(db.schemaVersion()).toBe(6)
     db.close()
     const readOnly = new SqliteDatabase(path, { readonly: true })
     databases.push(readOnly)
-    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 5 })
+    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 6 })
     expect(() => readOnly.transaction(() => 1)).toThrow()
     readOnly.close()
   })

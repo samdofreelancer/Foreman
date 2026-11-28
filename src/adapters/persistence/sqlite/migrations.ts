@@ -154,4 +154,18 @@ export const migrations: Migration[] = [
       `)
     },
   },
+  {
+    version: 6,
+    name: "foreman-default-model-preference",
+    up(database) {
+      database.exec(`
+        CREATE TABLE model_preferences (
+          id INTEGER PRIMARY KEY CHECK(id = 1),
+          provider_id TEXT NOT NULL CHECK(length(trim(provider_id)) BETWEEN 1 AND 200),
+          model_id TEXT NOT NULL CHECK(length(trim(model_id)) BETWEEN 1 AND 300),
+          updated_at INTEGER NOT NULL CHECK(updated_at >= 0)
+        );
+      `)
+    },
+  },
 ]

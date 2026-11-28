@@ -8,6 +8,7 @@ import { SqliteActivityRepository } from "../adapters/persistence/sqlite/activit
 import { SqliteExecutionEventRepository } from "../adapters/persistence/sqlite/execution-event-repository"
 import { SqliteConversationRepository } from "../adapters/persistence/sqlite/conversation-repository"
 import { SqliteRuntimeSettingsRepository } from "../adapters/persistence/sqlite/runtime-settings-repository"
+import { SqliteModelSettingsRepository } from "../adapters/persistence/sqlite/model-settings-repository"
 import { ForemanBackupManager } from "../adapters/persistence/sqlite/backup-manager"
 
 export type ForemanBootstrap = {
@@ -18,6 +19,7 @@ export type ForemanBootstrap = {
   executionEvents?: SqliteExecutionEventRepository
   conversations?: SqliteConversationRepository
   runtimeSettings?: SqliteRuntimeSettingsRepository
+  modelSettings?: SqliteModelSettingsRepository
   backup?: ForemanBackupManager
   transaction<T>(operation: () => T): T
   health(): { status: "ready" | "degraded"; schemaVersion: number; message?: string }
@@ -58,6 +60,7 @@ export function initializeForeman(options: { dataDirectory?: string } = {}): For
     executionEvents: database ? new SqliteExecutionEventRepository(database) : undefined,
     conversations: database ? new SqliteConversationRepository(database) : undefined,
     runtimeSettings: database ? new SqliteRuntimeSettingsRepository(database) : undefined,
+    modelSettings: database ? new SqliteModelSettingsRepository(database) : undefined,
     backup,
     transaction: <T>(operation: () => T) => {
       if (!database) throw new Error("Foreman database is unavailable")

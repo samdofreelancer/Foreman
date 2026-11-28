@@ -55,6 +55,16 @@ from the command palette. The watch build reloads the local GUI plugin.
 - Send follow-ups from the card; they use queue delivery while the run is working.
 - Drag reviewed tasks to Done. A working run requires confirmation because the session continues.
 
+## Model selection
+
+- Foreman discovers chat models from the connected OpenCode runtime (`provider.list` and `model.list`).
+- Configure a persistent default in **Settings → Default model for new tasks**. This preference is stored in Foreman's SQLite database; OpenCode's global configuration is not modified.
+- A task-level model override takes precedence over the Foreman default. If neither is selected, Foreman omits the model when creating the session and OpenCode applies its own default.
+- Conversation messages show the provider/model reported by OpenCode assistant-message metadata. This is the actual response model, not an assumption based on the requested model.
+- The Foreman model preference is included in backups. Runtime connection settings and credentials remain excluded.
+
+Specification: [OpenCode Model Management](specs/006-model-management/spec.md).
+
 ## Docker deployment and automatic startup
 
 Foreman runs in Docker Compose. SQLite lives in the named `foreman-data` volume and the

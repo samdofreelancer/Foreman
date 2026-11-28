@@ -16,6 +16,7 @@ describe("conversation turn grouping", () => {
       id: "assistant-tool-1",
       role: "assistant",
       text: "Here is the workflow.",
+      finish: "stop",
       messageIds: ["assistant-tool-1", "assistant-tool-2", "assistant-final"],
       parts: [{ type: "tool", id: "read-1" }, { type: "tool", id: "grep-1" }],
       model: { providerID: "openai", id: "gpt" },
@@ -30,6 +31,16 @@ describe("conversation turn grouping", () => {
       { id: "assistant-2", role: "assistant", text: "Second answer", createdAt: 3 },
     ])
     expect(messages.map((message) => message.id)).toEqual(["assistant-1", "user-1", "assistant-2"])
+  })
+
+  it("keeps a tool-using assistant turn unfinished until the final response arrives", () => {
+    const messages = groupAssistantTurns([
+      { id: "assistant-tool-1", role: "assistant", text: "Inspecting files", finish: "tool-calls", createdAt: 1, parts: [{ type: "tool", id: "read-1", name: "read", status: "completed", startedAt: 1 }] },
+      { id: "assistant-tool-2", role: "assistant", text: "Running tests", finish: "tool-calls", createdAt: 2, parts: [{ type: "tool", id: "bash-1", name: "bash", status: "completed", startedAt: 2 }] },
+    ])
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ finish: "tool-calls", parts: [{ id: "read-1" }, { id: "bash-1" }] })
   })
 
   it("keeps the complete streamed response visible when OpenCode has persisted only a partial message", () => {

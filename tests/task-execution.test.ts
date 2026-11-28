@@ -5,7 +5,7 @@ import type { TaskRepository, ActivityRepository } from "../src/application/port
 import type { OpenCodeGateway } from "../src/application/ports/opencode-gateway"
 import type { ActivityEvent } from "../src/domain/activity"
 
-function fixture(options: { connected?: boolean; create?: () => Promise<{ id: string }>; prompt?: () => Promise<void> } = {}) {
+function fixture(options: { connected?: boolean; create?: () => Promise<{ id: string }>; prompt?: () => Promise<void>; defaultModel?: { providerID: string; id: string } } = {}) {
   const tasks = new Map<string, Task>([["task-1", createTask({
     title: "Build feature", description: "Implement the requested feature", projectDirectory: "C:\\work\\demo", column: "ready", agent: "build",
     model: { providerID: "test", id: "model-1" },
@@ -55,6 +55,8 @@ function fixture(options: { connected?: boolean; create?: () => Promise<{ id: st
   const gateway: OpenCodeGateway = {
     health: vi.fn(async () => ({ connected: options.connected ?? true, version: "2.4.2" })),
     listProjects: vi.fn(async () => []),
+    listModels: vi.fn(async () => [{ providerID: "test", providerName: "Test", id: "model-1", name: "Model 1" }, { providerID: "other", providerName: "Other", id: "model-2", name: "Model 2" }]),
+    defaultModel: vi.fn(async () => undefined),
     createSession: createSession as never,
     sendPrompt: sendPrompt as never,
     sendFollowUp: sendFollowUp as never,
@@ -73,6 +75,7 @@ function fixture(options: { connected?: boolean; create?: () => Promise<{ id: st
     activities: activityRepository,
     transaction: (operation) => operation(),
     gateway: () => options.connected === false ? undefined : gateway,
+    defaultModel: () => options.defaultModel,
     now: () => clock++,
     id: () => `claim-${++sequence}`,
   })
@@ -88,6 +91,14 @@ describe("TaskExecutionService", () => {
     expect(f.sendPrompt).toHaveBeenCalledWith({ sessionId: "ses-1", text: "Implement the requested feature" })
     expect(f.tasks.get("task-1")).toMatchObject({ column: "doing", sessionID: "ses-1", initialPromptState: "sent" })
     expect(f.events.map((event) => event.type)).toContain("task.execution.started")
+  })
+
+  it("uses the Foreman default only when the task has no model override", async () => {
+    const f = fixture({ defaultModel: { providerID: "openai", id: "gpt-6-codex" } })
+    const task = f.tasks.get("task-1")!
+    f.tasks.set("task-1", { ...task, model: undefined })
+    await expect(f.service.start("task-1")).resolves.toMatchObject({ kind: "started" })
+    expect(f.createSession).toHaveBeenCalledWith(expect.objectContaining({ model: { providerID: "openai", id: "gpt-6-codex" } }))
   })
 
   it("allows only one of 20 concurrent start requests to create a session", async () => {
@@ -146,6 +157,21 @@ describe("TaskExecutionService", () => {
     expect(await f.service.followUp("task-1", "  Continue with tests  ")).toEqual({ kind: "followed-up", sessionId: "ses-1" })
     expect(f.sendFollowUp).toHaveBeenCalledWith({ sessionId: "ses-1", text: "Continue with tests" })
     expect(f.createSession).toHaveBeenCalledTimes(1)
+  })
+
+  it("switches the existing session to a validated model for a follow-up", async () => {
+    const f = fixture()
+    await f.service.start("task-1")
+    expect(await f.service.followUp("task-1", "Continue with another model", { providerID: "other", id: "model-2" })).toMatchObject({ kind: "followed-up", sessionId: "ses-1" })
+    expect(f.sendFollowUp).toHaveBeenCalledWith({ sessionId: "ses-1", text: "Continue with another model", model: { providerID: "other", id: "model-2" } })
+    expect(f.createSession).toHaveBeenCalledTimes(1)
+  })
+
+  it("rejects a follow-up model that is not advertised by the connected runtime", async () => {
+    const f = fixture()
+    await f.service.start("task-1")
+    expect(await f.service.followUp("task-1", "Continue", { providerID: "missing", id: "model-x" })).toMatchObject({ kind: "rejected", reason: expect.stringContaining("not available") })
+    expect(f.sendFollowUp).not.toHaveBeenCalled()
   })
 
   it("reopens a completed task as Doing when a follow-up is queued into its existing session", async () => {

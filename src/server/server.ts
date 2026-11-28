@@ -228,7 +228,24 @@ function registerWorkspaceApi(
     } catch (error) { return fail(reply, 409, "QUESTION_REPLY_REJECTED", error instanceof Error ? error.message : "Question could not be answered.") }
   })
 
-  app.get("/api/runtime", async () => ({ runtime: runtime?.status ?? { status: "disconnected" }, settings: runtime?.settings }))
+  app.get("/api/runtime", async () => ({ runtime: runtime?.status ?? { status: "disconnected" }, settings: runtime?.settings, defaultModel: runtime?.defaultModel }))
+  app.get("/api/runtime/models", async (_request, reply) => {
+    if (!runtime) return fail(reply, 503, "RUNTIME_UNAVAILABLE", "Runtime connection is not configured.")
+    try { return await runtime.listModels() }
+    catch (error) { return fail(reply, 409, "MODEL_DISCOVERY_FAILED", error instanceof Error ? error.message.slice(0, 240) : "Available models could not be loaded.") }
+  })
+  app.put("/api/runtime/model-settings", async (request, reply) => {
+    if (!runtime) return fail(reply, 503, "RUNTIME_UNAVAILABLE", "Runtime connection is not configured.")
+    if (!record(request.body)) return fail(reply, 400, "INVALID_MODEL_SETTINGS", "Model settings are required.")
+    const model = request.body.defaultModel
+    if (model !== null && (!record(model) || typeof model.providerID !== "string" || model.providerID.length > 200 || typeof model.id !== "string" || model.id.length > 300)) {
+      return fail(reply, 400, "INVALID_MODEL_SETTINGS", "Choose a valid provider and model.")
+    }
+    try {
+      await runtime.setDefaultModel(model === null ? undefined : { providerID: (model as Record<string, string>).providerID, id: (model as Record<string, string>).id })
+      return { defaultModel: runtime.defaultModel }
+    } catch (error) { return fail(reply, 400, "MODEL_SETTINGS_REJECTED", error instanceof Error ? error.message.slice(0, 240) : "Default model could not be saved.") }
+  })
   app.post("/api/runtime/connect", async (request, reply) => {
     if (!runtime) return fail(reply, 503, "RUNTIME_UNAVAILABLE", "Runtime connection is not configured in this Foreman process.")
     if (!record(request.body)) return fail(reply, 400, "INVALID_RUNTIME_CONFIG", "Runtime connection settings are required.")
@@ -272,7 +289,12 @@ function registerWorkspaceApi(
     })
     app.post<{ Params: { id: string } }>("/api/tasks/:id/follow-up", async (request, reply) => {
       if (!record(request.body) || typeof request.body.text !== "string") return fail(reply, 400, "INVALID_FOLLOW_UP", "Follow-up text is required.")
-      const result = await execution.followUp(request.params.id, request.body.text)
+      const rawModel = request.body.model
+      if (rawModel !== undefined && rawModel !== null && (!record(rawModel) || typeof rawModel.providerID !== "string" || !rawModel.providerID.trim() || typeof rawModel.id !== "string" || !rawModel.id.trim())) {
+        return fail(reply, 400, "INVALID_FOLLOW_UP_MODEL", "Follow-up model must include providerID and id.")
+      }
+      const model = record(rawModel) ? { providerID: rawModel.providerID as string, id: rawModel.id as string } : undefined
+      const result = await execution.followUp(request.params.id, request.body.text, model)
       if (result.kind === "rejected") return fail(reply, 409, "FOLLOW_UP_REJECTED", result.reason)
       return reply.code(200).send({ result })
     })
@@ -370,7 +392,7 @@ function registerWorkspaceApi(
       ...(typeof body.projectName === "string" || body.projectName === null ? { projectName: body.projectName ?? undefined } : {}),
       ...(typeof body.agent === "string" ? { agent: body.agent } : {}),
       ...(body.column === "todo" || body.column === "ready" || body.column === "doing" || body.column === "done" ? { column: body.column as TaskColumn } : {}),
-      ...(record(body.model) && typeof body.model.providerID === "string" && typeof body.model.id === "string"
+      ...(body.model === null ? { model: undefined } : record(body.model) && typeof body.model.providerID === "string" && typeof body.model.id === "string"
         ? { model: { providerID: body.model.providerID, id: body.model.id } } : {}),
     }
     try {

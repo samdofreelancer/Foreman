@@ -33,7 +33,7 @@ describe("OpenCode disconnect and Foreman-owned persistence", () => {
       subscribeEvents: vi.fn((signal?: AbortSignal) => (async function* () {
         await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }))
       })()),
-      listProjects: vi.fn(), createSession: vi.fn(), sendPrompt: vi.fn(), sendFollowUp: vi.fn(), interrupt: vi.fn(),
+      listProjects: vi.fn(), listModels: vi.fn(async () => []), defaultModel: vi.fn(async () => undefined), createSession: vi.fn(), sendPrompt: vi.fn(), sendFollowUp: vi.fn(), interrupt: vi.fn(),
       listPendingPermissions: vi.fn(), replyPermission: vi.fn(), listPendingQuestions: vi.fn(), replyQuestion: vi.fn(),
     }
     const supervisor = new ConnectionSupervisor({ gateway, linkedSessionIds: () => [], reconcile: vi.fn(), pollIntervalMs: 5 })

@@ -1,4 +1,5 @@
 export type RuntimeProject = { directory: string; name?: string }
+export type RuntimeModel = { providerID: string; providerName: string; id: string; name: string }
 export type RuntimeSession = { id: string; title?: string; directory?: string; status?: string }
 export type RuntimeEvent = { type: string; properties?: Record<string, unknown> }
 export type RuntimeMessagePart =
@@ -22,9 +23,11 @@ export type RuntimeCapabilities = { sessions: true; projects: true; events: true
 export interface OpenCodeGateway {
   health(): Promise<{ connected: boolean; version?: string; reason?: string; capabilities?: RuntimeCapabilities }>
   listProjects(): Promise<RuntimeProject[]>
+  listModels(): Promise<RuntimeModel[]>
+  defaultModel(): Promise<{ providerID: string; id: string } | undefined>
   createSession(input: { directory: string; title: string; agent?: string; model?: { providerID: string; id: string } }): Promise<RuntimeSession>
   sendPrompt(input: { sessionId: string; text: string }): Promise<void>
-  sendFollowUp(input: { sessionId: string; text: string }): Promise<void>
+  sendFollowUp(input: { sessionId: string; text: string; model?: { providerID: string; id: string } }): Promise<void>
   interrupt(sessionId: string): Promise<void>
   readSession(sessionId: string): Promise<RuntimeSession | undefined>
   readSessionMessages?(sessionId: string): Promise<RuntimeMessage[]>
