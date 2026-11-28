@@ -174,12 +174,20 @@ function sanitizeEventPayload(value: unknown, type: string): Record<string, unkn
       : undefined
   }
   if (type === "session.tool.input.started") {
-    return sessionID && typeof data.id === "string" && typeof data.name === "string"
-      ? { sessionID, assistantMessageID, id: data.id, name: data.name.slice(0, 100) }
+    const part = data.part && typeof data.part === "object" ? data.part as Record<string, unknown> : undefined
+    const state = part?.state && typeof part.state === "object" ? part.state as Record<string, unknown> : undefined
+    const input = data.input ?? state?.input
+    const id = typeof data.id === "string" ? data.id : typeof part?.id === "string" ? part.id : undefined
+    const name = typeof data.name === "string" ? data.name : typeof data.tool === "string" ? data.tool : typeof part?.tool === "string" ? part.tool : undefined
+    const detail = safeToolInputSummary(input)
+    return sessionID && id && name
+      ? { sessionID, assistantMessageID, id, name: name.slice(0, 100), ...(detail ? { detail } : {}) }
       : undefined
   }
   if (["session.tool.success", "session.tool.failed"].includes(type)) {
-    return sessionID && typeof data.id === "string" ? { sessionID, assistantMessageID, id: data.id } : undefined
+    const part = data.part && typeof data.part === "object" ? data.part as Record<string, unknown> : undefined
+    const id = typeof data.id === "string" ? data.id : typeof part?.id === "string" ? part.id : undefined
+    return sessionID && id ? { sessionID, assistantMessageID, id } : undefined
   }
   if (type.startsWith("session.step.")) {
     return sessionID && assistantMessageID
@@ -192,6 +200,19 @@ function sanitizeEventPayload(value: unknown, type: string): Record<string, unkn
       : undefined
   }
   return sanitizeObject(value, 0) as Record<string, unknown>
+}
+
+function safeToolInputSummary(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const input = value as Record<string, unknown>
+  const fields = ["filePath", "path", "pattern", "glob", "include"]
+  for (const key of fields) {
+    const candidate = input[key]
+    if (typeof candidate !== "string" || !candidate.trim()) continue
+    const safe = candidate.replace(/(token|password|secret|authorization)\s*[:=]\s*\S+/gi, "$1=[redacted]").slice(0, 240)
+    return `${key}: ${safe}`
+  }
+  return undefined
 }
 
 function sanitizeObject(value: unknown, depth: number): unknown {

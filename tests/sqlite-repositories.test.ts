@@ -11,6 +11,7 @@ import { SqliteTaskRepository } from "../src/adapters/persistence/sqlite/task-re
 import { SqliteProjectRepository } from "../src/adapters/persistence/sqlite/project-repository"
 import { SqliteActivityRepository } from "../src/adapters/persistence/sqlite/activity-repository"
 import { SqliteRuntimeSettingsRepository } from "../src/adapters/persistence/sqlite/runtime-settings-repository"
+import { SqliteExecutionEventRepository } from "../src/adapters/persistence/sqlite/execution-event-repository"
 import { createActivityEvent } from "../src/domain/activity"
 
 const directories: string[] = []
@@ -42,7 +43,7 @@ describe("SQLite persistence", () => {
     tasks.create(task)
     activities.append(activity)
 
-    expect(db.schemaVersion()).toBe(3)
+    expect(db.schemaVersion()).toBe(4)
     expect(projects.getById(project.id)).toEqual(project)
     expect(tasks.getById(task.id)).toEqual(task)
     expect(activities.listForTask(task.id)).toEqual([activity])
@@ -52,6 +53,26 @@ describe("SQLite persistence", () => {
     expect(() => db.connection.prepare("DELETE FROM activity_events WHERE id = ?").run(activity.id))
       .toThrow(/append-only/i)
     db.close()
+  })
+
+  it("persists append-only execution events independently from OpenCode transcripts", () => {
+    const db = database()
+    const tasks = new SqliteTaskRepository(db)
+    const repository = new SqliteExecutionEventRepository(db)
+    const task = createTask({ title: "Inspect repository", projectDirectory: "/work/foreman" }, 1, "task-execution")
+    tasks.create(task)
+    const event = { id: "event-1", taskId: task.id, sessionId: "ses-1", assistantMessageId: "msg-1", toolCallId: "tool-1", type: "session.tool.input.started", toolName: "grep", detail: "pattern: src/**/*.ts", occurredAt: 10 }
+    repository.append(event)
+    repository.append({ id: "event-2", taskId: task.id, sessionId: "ses-1", assistantMessageId: "msg-1", toolCallId: "tool-1", type: "session.tool.success", occurredAt: 20 })
+    expect(repository.listForTask(task.id)).toEqual([event, { ...event, id: "event-2", type: "session.tool.success", occurredAt: 20 }])
+    expect(() => repository.append({ ...event, id: "event-3", type: "session.text.delta" })).toThrow(/unsupported/i)
+    expect(() => db.connection.prepare("UPDATE execution_events SET detail = 'rewritten' WHERE id = ?").run(event.id)).toThrow(/append-only/i)
+    expect(() => db.connection.prepare("DELETE FROM execution_events WHERE id = ?").run(event.id)).toThrow(/append-only/i)
+    const path = db.path
+    db.close()
+    const reopened = new SqliteDatabase(path)
+    databases.push(reopened)
+    expect(new SqliteExecutionEventRepository(reopened).listForTask(task.id)).toEqual([event, { ...event, id: "event-2", type: "session.tool.success", occurredAt: 20 }])
   })
 
   it("updates and deletes records without changing immutable task identity", () => {
@@ -196,11 +217,11 @@ describe("SQLite persistence", () => {
   it("opens a migrated database in read-only mode without changing its schema", () => {
     const db = database()
     const path = db.path
-    expect(db.schemaVersion()).toBe(3)
+    expect(db.schemaVersion()).toBe(4)
     db.close()
     const readOnly = new SqliteDatabase(path, { readonly: true })
     databases.push(readOnly)
-    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 3 })
+    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 4 })
     expect(() => readOnly.transaction(() => 1)).toThrow()
     readOnly.close()
   })
@@ -278,7 +299,7 @@ describe("SQLite persistence", () => {
       throw new Error("Expected malformed database to fail")
     } catch (error) {
       expect(error).toBeInstanceOf(DatabaseStartupError)
-      expect((error as DatabaseStartupError).diagnosticMessage).toMatch(/malformed|not a database/i)
+      expect((error as DatabaseStartupError).diagnosticMessage).toMatch(/integrity|malformed|not a database/i)
     }
     expect(Buffer.compare(before, readFileSync(path))).toBe(0)
   })

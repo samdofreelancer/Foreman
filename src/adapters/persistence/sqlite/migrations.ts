@@ -99,4 +99,32 @@ export const migrations: Migration[] = [
       `)
     },
   },
+  {
+    version: 4,
+    name: "persistent-execution-timeline",
+    up(database) {
+      database.exec(`
+        CREATE TABLE execution_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          task_id TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          assistant_message_id TEXT,
+          tool_call_id TEXT,
+          type TEXT NOT NULL CHECK(length(trim(type)) BETWEEN 1 AND 100),
+          tool_name TEXT CHECK(tool_name IS NULL OR length(tool_name) <= 100),
+          detail TEXT CHECK(detail IS NULL OR length(detail) <= 240),
+          attempt INTEGER CHECK(attempt IS NULL OR attempt >= 0),
+          occurred_at INTEGER NOT NULL CHECK(occurred_at >= 0)
+        );
+        CREATE INDEX execution_events_task_time_idx ON execution_events(task_id, occurred_at, id);
+        CREATE INDEX execution_events_session_idx ON execution_events(session_id, occurred_at);
+        CREATE TRIGGER execution_events_append_only_update
+        BEFORE UPDATE ON execution_events
+        BEGIN SELECT RAISE(ABORT, 'execution events are append-only'); END;
+        CREATE TRIGGER execution_events_append_only_delete
+        BEFORE DELETE ON execution_events
+        BEGIN SELECT RAISE(ABORT, 'execution events are append-only'); END;
+      `)
+    },
+  },
 ]

@@ -7,7 +7,7 @@ test("launches independently and renders the Board without OpenCode", async ({ p
   await expect(page.getByText("OpenCode disconnected").first()).toBeVisible()
   await expect(page.getByText("Local app running")).toBeVisible()
   const health = await page.request.get("/api/health")
-  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 3 }, runtime: { status: "disconnected" } })
+  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 4 }, runtime: { status: "disconnected" } })
   await expect(page.getByText("Plan and track work by task, not by chat session.")).toBeVisible()
 })
 
@@ -164,7 +164,7 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await page.route("**/api/tasks/*", async (route) => {
     if (route.request().method() !== "GET") return route.continue()
     const response = await route.fetch()
-    const payload = await response.json() as { task: Record<string, unknown>; activity: unknown[]; messages?: unknown[] }
+    const payload = await response.json() as { task: Record<string, unknown>; activity: unknown[]; messages?: unknown[]; executionEvents?: unknown[] }
     if (payload.task.id === startedTaskId) {
       payload.task = { ...payload.task, column: "doing", sessionID: "ses-e2e", initialPromptState: "sent", startedAt: Date.now() }
       payload.messages = [
@@ -172,10 +172,15 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
         { id: "msg-assistant-e2e", role: "assistant", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```", createdAt: Date.now() },
         ...(followUpPayload?.text ? [{ id: "msg-follow-up-e2e", role: "user", text: followUpPayload.text, createdAt: Date.now() }] : []),
       ]
+      payload.executionEvents = [
+        { id: "event-started", taskId: startedTaskId, sessionId: "ses-e2e", type: "session.execution.started", occurredAt: Date.now() - 3000 },
+        { id: "event-tool-start", taskId: startedTaskId, sessionId: "ses-e2e", assistantMessageId: "msg-live-e2e", toolCallId: "tool-read-1", type: "session.tool.input.started", toolName: "read", detail: "filePath: src/server.ts", occurredAt: Date.now() - 2000 },
+        { id: "event-tool-success", taskId: startedTaskId, sessionId: "ses-e2e", assistantMessageId: "msg-live-e2e", toolCallId: "tool-read-1", type: "session.tool.success", toolName: "read", detail: "filePath: src/server.ts", occurredAt: Date.now() - 1000 },
+      ]
     }
     await route.fulfill({ response, json: payload })
   })
-  await page.route("**/api/tasks/*/events", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" }, body: ["event: ready", "data: {\"taskId\":\"e2e\"}", "", "event: progress", "data: {\"type\":\"session.execution.started\",\"properties\":{\"sessionID\":\"ses-e2e\"}}", "", "event: progress", "data: {\"type\":\"session.text.delta\",\"properties\":{\"sessionID\":\"ses-e2e\",\"assistantMessageID\":\"msg-live-e2e\",\"delta\":\"Streaming output from OpenCode\"}}", "", ""].join("\n") }));
+  await page.route("**/api/tasks/*/events", (route) => route.fulfill({ status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache" }, body: ["event: ready", "data: {\"taskId\":\"e2e\"}", "", "event: progress", "data: {\"type\":\"session.execution.started\",\"properties\":{\"sessionID\":\"ses-e2e\"}}", "", "event: progress", "data: {\"type\":\"session.tool.input.started\",\"properties\":{\"sessionID\":\"ses-e2e\",\"assistantMessageID\":\"msg-live-e2e\",\"id\":\"tool-read-1\",\"name\":\"read\",\"detail\":\"filePath: src/server.ts\"}}", "", "event: progress", "data: {\"type\":\"session.tool.success\",\"properties\":{\"sessionID\":\"ses-e2e\",\"assistantMessageID\":\"msg-live-e2e\",\"id\":\"tool-read-1\"}}", "", "event: progress", "data: {\"type\":\"session.text.delta\",\"properties\":{\"sessionID\":\"ses-e2e\",\"assistantMessageID\":\"msg-live-e2e\",\"delta\":\"Streaming output from OpenCode\"}}", "", ""].join("\n") }));
   await page.route("**/api/tasks/*/start", async (route) => {
     startedTaskId = route.request().url().split("/").at(-2) ?? ""
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { kind: "started", sessionId: "ses-e2e" } }) })
@@ -271,6 +276,18 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect(page.getByRole("heading", { name: "Remaining gaps" })).toBeVisible()
   await expect(page.getByRole("list")).toContainText("Corrupt database startup")
   await expect(page.locator(".message-code")).toContainText("npm test")
+  const executionTimeline = page.locator(".execution-timeline")
+  await expect(executionTimeline).toBeVisible()
+  await expect(executionTimeline.locator("summary")).toContainText("3 events")
+  await expect(executionTimeline.locator(".execution-timeline-list")).toBeHidden()
+  await executionTimeline.locator("summary").click()
+  await expect(executionTimeline).toContainText("Read file")
+  await expect(executionTimeline).toContainText("src/server.ts")
+  await expect(executionTimeline.locator(".execution-timeline-item time").first()).toHaveText(/\d{2}:\d{2}:\d{2}/)
+  await page.reload()
+  await page.getByRole("button", { name: new RegExp(title) }).click()
+  await expect(page.locator(".execution-timeline")).toContainText("Read file")
+  await expect(page.locator(".execution-timeline")).toContainText("src/server.ts")
   await taskOptions.getByLabel("Task options").click()
   await metadata.locator("summary").click()
   await expect(page.getByRole("link", { name: "Open in OpenCode" })).toHaveAttribute("href", "http://127.0.0.1:4096/server/aHR0cDovLzEyNy4wLjAuMTo0MDk2/session/ses-e2e")
@@ -419,7 +436,7 @@ test("shows independent Foreman, SQLite and OpenCode health on Settings", async 
   }) }))
   await page.route("**/api/health", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     status: "ok", server: { status: "ready", uptimeSeconds: 120, nodeVersion: "v22.23.5" },
-    database: { status: "ready", schemaVersion: 3 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
+    database: { status: "ready", schemaVersion: 4 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
   }) }))
   await page.goto("/settings")
   await expect(page.getByRole("heading", { name: "Application health" })).toBeVisible()
@@ -437,7 +454,7 @@ test("downloads a backup and requires a verified preview plus confirmation befor
   await page.route("**/api/backup/preview", async (route) => {
     expect(route.request().headers()["content-type"]).toContain("application/vnd.foreman.backup")
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ preview: {
-      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 3, databaseBytes: 4096 },
+      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 4, databaseBytes: 4096 },
       counts: { tasks: 12, projects: 3, activities: 48 }, expiresInSeconds: 600,
     } }) })
   })

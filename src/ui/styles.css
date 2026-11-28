@@ -140,3 +140,23 @@
 .task-view .conversation-avatar{width:26px;height:26px;flex-basis:26px;font-size:12px}
 .task-view .conversation-model{font-size:12px}
 @media(max-width:760px){.task-view .message-markdown{font-size:15px;line-height:1.75}.task-view .message-markdown .message-heading-1{font-size:20px}.task-view .message-markdown .message-heading-2{font-size:18px}.task-view .message-markdown .message-heading-3{font-size:16px}.task-view .conversation-message{padding:14px 13px}}
+
+/* Inline, collapsed execution timeline for observable OpenCode tool activity. */
+.execution-timeline{flex:0 0 auto;border:1px solid #304333;border-radius:9px;background:#131d16;overflow:hidden}
+.execution-timeline>summary{display:flex;align-items:center;gap:10px;min-height:38px;padding:8px 11px;color:#cbd9c8;font-size:12px;font-weight:650;cursor:pointer;list-style:none}
+.execution-timeline>summary::-webkit-details-marker{display:none}
+.execution-timeline>summary::after{content:"+";margin-left:2px;color:#9bb77f}
+.execution-timeline[open]>summary::after{content:"-"}
+.execution-timeline-count{margin-left:auto;color:#829382;font-size:10px;font-weight:500}
+.execution-timeline-list{display:grid;gap:0;padding:0 11px 5px;border-top:1px solid #29382d}
+.execution-timeline-item{display:flex;align-items:center;gap:9px;min-width:0;padding:8px 0;border-bottom:1px solid #26352a}
+.execution-timeline-item:last-child{border-bottom:0}
+.execution-status{width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:#9aa79b}
+.execution-status-running{background:#a8d878;box-shadow:0 0 0 3px #a8d87820}
+.execution-status-succeeded{background:#72b78a}
+.execution-status-failed{background:#e18b78}
+.execution-timeline-copy{display:grid;gap:2px;min-width:0;flex:1}
+.execution-timeline-copy strong{color:#d4e0d1;font-size:11px}
+.execution-timeline-copy small{color:#819182;font-size:10px;overflow-wrap:anywhere}
+.execution-timeline-item>time{flex:0 0 auto;color:#819182;font-size:10px}
+@media(max-width:760px){.execution-timeline>summary{min-height:36px}.execution-timeline-item{gap:7px}.execution-timeline-item>time{font-size:9px}}

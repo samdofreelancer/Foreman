@@ -66,7 +66,7 @@ then refreshes a small Windows TCP relay and Tailscale Serve target for the curr
 The existing Tailscale HTTPS endpoint on port 443 is intentionally left unchanged.
 Phone access remains tailnet-only at:
 
-`https://desktop-3ta52l8.tail881468.ts.net:8443/`
+`https://desktop-3ta52l8-1.tail881468.ts.net:8443/`
 
 Build the image, then start the stack through the Windows startup script. The script
 creates/preserves the private Host Agent token, refreshes the WSL gateway address,

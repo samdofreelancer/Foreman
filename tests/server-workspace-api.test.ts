@@ -6,6 +6,7 @@ import { SqliteDatabase } from "../src/adapters/persistence/sqlite/database"
 import { SqliteTaskRepository } from "../src/adapters/persistence/sqlite/task-repository"
 import { SqliteProjectRepository } from "../src/adapters/persistence/sqlite/project-repository"
 import { SqliteActivityRepository } from "../src/adapters/persistence/sqlite/activity-repository"
+import { SqliteExecutionEventRepository } from "../src/adapters/persistence/sqlite/execution-event-repository"
 import { ForemanBackupManager } from "../src/adapters/persistence/sqlite/backup-manager"
 import { startForemanServer, type ForemanServer } from "../src/server/server"
 
@@ -29,6 +30,7 @@ async function workspace(options: { execution?: unknown; runtime?: unknown; back
     tasks,
     projects: new SqliteProjectRepository(database),
     activities: new SqliteActivityRepository(database),
+    executionEvents: new SqliteExecutionEventRepository(database),
   }, execution: options.execution as never, runtime: options.runtime as never, backup })
   servers.push(server)
   const session = await fetch(`${server.url}/api/session`)
@@ -138,7 +140,7 @@ describe("standalone workspace API", () => {
       ]),
     }
     const runtime = { status: { status: "connected" }, get activeGateway() { return gateway }, close: vi.fn(async () => undefined) }
-    const { request, tasks } = await workspace({ runtime })
+    const { request, tasks, database } = await workspace({ runtime })
     const created = await request("/api/tasks", "POST", { title: "Verify SQLite migrations", projectDirectory: "/work/foreman" })
     const { task } = await created.json() as { task: { id: string } }
     const now = Date.now()
@@ -150,6 +152,11 @@ describe("standalone workspace API", () => {
     expect(await detail.json()).toMatchObject({ messages: [
       { id: "msg-user", role: "user", text: "Verify SQLite migrations" },
       { id: "msg-assistant", role: "assistant", text: "All migration checks passed." },
+    ] })
+    database.connection.prepare(`INSERT INTO execution_events (id, task_id, session_id, assistant_message_id, tool_call_id, type, tool_name, detail, attempt, occurred_at)
+      VALUES ('event-api', ?, 'ses-message-history', 'msg-assistant', 'tool-read', 'session.tool.input.started', 'read', 'filePath: src/index.ts', NULL, 250)`).run(task.id)
+    expect(await (await request(`/api/tasks/${task.id}`)).json()).toMatchObject({ executionEvents: [
+      { id: "event-api", taskId: task.id, sessionId: "ses-message-history", toolName: "read", detail: "filePath: src/index.ts", occurredAt: 250 },
     ] })
     expect(gateway.readSessionMessages).toHaveBeenCalledWith("ses-message-history")
   })

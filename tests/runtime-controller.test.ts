@@ -4,11 +4,12 @@ import type { OpenCodeGateway } from "../src/application/ports/opencode-gateway"
 import { TaskExecutionService } from "../src/application/task-execution"
 import { RuntimeConnection } from "../src/adapters/opencode/runtime-connection"
 import { MemorySecretStore } from "../src/adapters/opencode/secret-store"
-import { ForemanRuntimeController } from "../src/server/runtime-controller"
+import { ForemanRuntimeController, persistRuntimeExecutionEvent } from "../src/server/runtime-controller"
 
 function fixture() {
   const tasks = { list: () => [], getById: () => undefined } as unknown as TaskRepository
   const activities = { append: vi.fn() } as unknown as ActivityRepository
+  const executionEvents = { append: vi.fn(), listForTask: vi.fn(() => []) }
   const execution = new TaskExecutionService({ tasks, activities, transaction: (operation) => operation(), gateway: () => undefined })
   const gateway: OpenCodeGateway = {
     health: vi.fn(async () => ({ connected: true, version: "2.4.2" })),
@@ -28,8 +29,8 @@ function fixture() {
   const settings = { value: undefined as import("../src/application/ports/repositories").RuntimeConnectionSettings | undefined,
     get() { return this.value }, save(value: import("../src/application/ports/repositories").RuntimeConnectionSettings) { this.value = value } }
   const connection = new RuntimeConnection(secrets, { managed, createGateway: () => gateway })
-  const controller = new ForemanRuntimeController(tasks, execution, { connection, secrets, settings })
-  return { controller, gateway, managed, settings, secrets }
+  const controller = new ForemanRuntimeController(tasks, execution, { connection, secrets, settings, executionEvents })
+  return { controller, gateway, managed, settings, secrets, executionEvents }
 }
 
 describe("ForemanRuntimeController", () => {
@@ -40,6 +41,23 @@ describe("ForemanRuntimeController", () => {
     await f.controller.disconnect()
     expect(f.managed.stop).toHaveBeenCalledTimes(1)
     expect(f.controller.status).toMatchObject({ status: "disconnected" })
+  })
+
+  it("persists safe execution events for linked task sessions without depending on an SSE subscriber", async () => {
+    const f = fixture()
+    await f.controller.connect({ mode: "managed" })
+    const event = { type: "session.tool.input.started", properties: { sessionID: "ses-1", assistantMessageID: "msg-1", id: "tool-1", name: "read", detail: "filePath: src/index.ts" } }
+    // Exercise the runtime event processor directly; the repository is backend-owned, not browser-owned.
+    const linkedTasks = { list: () => [{ id: "task-1", sessionID: "ses-1" }] } as unknown as TaskRepository
+    persistRuntimeExecutionEvent(linkedTasks, f.executionEvents, event, 123)
+    expect(f.executionEvents.append).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: "task-1", sessionId: "ses-1", assistantMessageId: "msg-1", toolCallId: "tool-1",
+      type: "session.tool.input.started", toolName: "read", detail: "filePath: src/index.ts",
+    }))
+    const before = f.executionEvents.append.mock.calls.length
+    persistRuntimeExecutionEvent(linkedTasks, f.executionEvents, { type: "session.text.delta", properties: { sessionID: "ses-1", delta: "private response" } }, 124)
+    expect(f.executionEvents.append).toHaveBeenCalledTimes(before)
+    await f.controller.disconnect()
   })
 
   it("connects external mode without taking ownership or stopping the external server", async () => {

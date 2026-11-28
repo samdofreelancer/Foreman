@@ -96,13 +96,13 @@ try {
 
 $engineReady = $false
 for ($attempt = 0; $attempt -lt 60; $attempt++) {
-  & docker info --format '{{.ServerVersion}}' *> $null
+  & wsl.exe -d Ubuntu -e sh -lc "cd '$linuxProjectRoot' && docker info --format '{{.ServerVersion}}'" *> $null
   if ($LASTEXITCODE -eq 0) { $engineReady = $true; break }
   Start-Sleep -Seconds 5
 }
 if (-not $engineReady) { throw "Docker Engine did not become ready within five minutes." }
 
-& docker compose up -d --no-build --pull never
+& wsl.exe -d Ubuntu -e sh -lc "cd '$linuxProjectRoot' && docker compose up -d --no-build --pull never"
 if ($LASTEXITCODE -ne 0) { throw "Could not start the Foreman Compose application." }
 
 # Tailscale runs on Windows; Docker Engine runs inside WSL2. A tiny TCP relay
@@ -130,5 +130,12 @@ try {
   throw
 }
 
-& tailscale serve --bg --https=8443 "http://127.0.0.1:$proxyPort"
+$tailscale = Get-Command tailscale -ErrorAction SilentlyContinue
+$tailscaleExe = if ($tailscale) { $tailscale.Source } else { $null }
+if (-not $tailscale) {
+  $tailscalePath = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+  if (Test-Path -LiteralPath $tailscalePath) { $tailscaleExe = $tailscalePath }
+}
+if (-not $tailscaleExe) { throw 'Tailscale CLI was not found. Install Tailscale for Windows first.' }
+& $tailscaleExe serve --bg --https=8443 "http://127.0.0.1:$proxyPort"
 if ($LASTEXITCODE -ne 0) { throw "Could not configure Tailscale Serve for Foreman." }

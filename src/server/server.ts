@@ -10,7 +10,7 @@ import { basename } from "node:path"
 import { createTask, updateTask, type TaskInput, type TaskPatch, type TaskColumn } from "../domain/task"
 import { createProject, updateProject } from "../domain/project"
 import { createActivityEvent } from "../domain/activity"
-import type { TaskRepository, ProjectRepository, ActivityRepository } from "../application/ports/repositories"
+import type { TaskRepository, ProjectRepository, ActivityRepository, ExecutionEventRepository } from "../application/ports/repositories"
 import type { TaskExecutionService } from "../application/task-execution"
 import type { ForemanRuntimeController, RuntimeConnectInput } from "./runtime-controller"
 import { InboxService } from "../application/inbox"
@@ -27,7 +27,7 @@ export type ForemanServerOptions = {
   logger?: FastifyServerOptions["logger"]
   staticRoot?: string
   health?: () => unknown
-  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; transaction?: <T>(operation: () => T) => T }
+  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; executionEvents?: ExecutionEventRepository; transaction?: <T>(operation: () => T) => T }
   execution?: TaskExecutionService
   runtime?: ForemanRuntimeController
   backup?: ForemanBackupManager
@@ -172,7 +172,7 @@ function registerWorkspaceApi(
   runtime?: ForemanRuntimeController,
   backup?: ForemanBackupManager,
 ) {
-  const { tasks, projects, activities } = repositories
+  const { tasks, projects, activities, executionEvents } = repositories
   const transaction = repositories.transaction ?? (<T>(operation: () => T) => operation())
   const record = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value)
@@ -302,7 +302,7 @@ function registerWorkspaceApi(
     const messages = task.sessionID && gateway?.readSessionMessages
       ? await gateway.readSessionMessages(task.sessionID)
       : []
-    return { task, activity: activities.listForTask(task.id), messages }
+    return { task, activity: activities.listForTask(task.id), messages, executionEvents: executionEvents?.listForTask(task.id) ?? [] }
   })
   app.get<{ Params: { id: string } }>("/api/tasks/:id/events", async (request, reply) => {
     const task = tasks.getById(request.params.id)

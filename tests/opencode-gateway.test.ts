@@ -28,6 +28,7 @@ function fakeClient() {
     form: { list: vi.fn().mockResolvedValue({ data: [{ id: "form-1", sessionID: "ses-1" }] }) },
     event: { subscribe: vi.fn(() => (async function* () {
       yield { type: "session.idle", data: { sessionID: "ses-1", text: "private transcript" } }
+      yield { type: "session.tool.input.started", data: { sessionID: "ses-1", assistantMessageID: "msg-live", part: { id: "call-1", tool: "read", state: { input: { filePath: "src/server.ts", password: "must-not-leak" } } } } }
       yield { type: "session.text.delta", data: { sessionID: "ses-1", assistantMessageID: "msg-live", ordinal: 0, delta: "Visible streamed answer" } }
     })()) },
   }
@@ -91,6 +92,9 @@ describe("OpenCodeGatewayAdapter", () => {
     const events = gateway.subscribeEvents()
     const iterator = events[Symbol.asyncIterator]()
     expect(await iterator.next()).toMatchObject({ value: { type: "session.idle", properties: { sessionID: "ses-1" } }, done: false })
+    const toolEvent = await iterator.next()
+    expect(toolEvent).toMatchObject({ value: { type: "session.tool.input.started", properties: { sessionID: "ses-1", id: "call-1", name: "read", detail: "filePath: src/server.ts" } }, done: false })
+    expect(JSON.stringify(toolEvent)).not.toContain("must-not-leak")
     expect(await iterator.next()).toMatchObject({ value: { type: "session.text.delta", properties: { sessionID: "ses-1", assistantMessageID: "msg-live", delta: "Visible streamed answer" } }, done: false })
     expect(await iterator.next()).toMatchObject({ done: true })
   })

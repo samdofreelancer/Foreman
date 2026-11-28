@@ -31,6 +31,24 @@ export interface ActivityRepository {
   listRecent(limit: number): ActivityEvent[]
 }
 
+export type ExecutionEvent = {
+  id: string
+  taskId: string
+  sessionId: string
+  assistantMessageId?: string
+  toolCallId?: string
+  type: string
+  toolName?: string
+  detail?: string
+  attempt?: number
+  occurredAt: number
+}
+
+export interface ExecutionEventRepository {
+  append(event: ExecutionEvent): void
+  listForTask(taskId: string): ExecutionEvent[]
+}
+
 export interface TransactionRunner {
   transaction<T>(operation: () => T): T
 }

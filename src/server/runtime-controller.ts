@@ -1,16 +1,25 @@
-import type { RuntimeConnectionSettings, RuntimeSettingsRepository, TaskRepository } from "../application/ports/repositories"
+import type { ExecutionEventRepository, RuntimeConnectionSettings, RuntimeSettingsRepository, TaskRepository } from "../application/ports/repositories"
 import type { TaskExecutionService } from "../application/task-execution"
 import type { OpenCodeGateway, RuntimeEvent } from "../application/ports/opencode-gateway"
 import { ConnectionSupervisor, type ConnectionState } from "../adapters/opencode/connection-supervisor"
 import { createDefaultSecretStore } from "../adapters/opencode/secret-store"
 import { RuntimeConnection } from "../adapters/opencode/runtime-connection"
 import type { SecretStore } from "../application/ports/secret-store"
+import { randomUUID } from "node:crypto"
 
 export type RuntimeConnectInput =
   | { mode: "managed"; executable?: string }
   | { mode: "external"; endpoint: string; username?: string; password?: string; secretRef?: string }
 
 export type RuntimeStatus = ConnectionState & { mode?: "managed" | "external"; sessionBaseUrl?: string }
+
+function isPersistedExecutionEvent(type: string): boolean {
+  return new Set([
+    "session.execution.started", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
+    "session.idle", "session.step.started", "session.step.first-token", "session.step.ended", "session.step.failed",
+    "session.tool.input.started", "session.tool.success", "session.tool.failed", "session.retry.scheduled",
+  ]).has(type)
+}
 
 /** Owns the active runtime connection and its event/reconciliation supervisor. */
 export class ForemanRuntimeController {
@@ -19,14 +28,17 @@ export class ForemanRuntimeController {
   private gateway?: OpenCodeGateway
   private supervisor?: ConnectionSupervisor
   private readonly eventListeners = new Set<(event: RuntimeEvent) => void>()
+  private readonly executionEvents?: ExecutionEventRepository
 
   constructor(private readonly tasks: TaskRepository, private readonly execution: TaskExecutionService, options: {
     connection?: RuntimeConnection
     secrets?: SecretStore & { readonly storageMode?: string }
     settings?: RuntimeSettingsRepository
+    executionEvents?: ExecutionEventRepository
   } = {}) {
     this.secrets = options.secrets ?? createDefaultSecretStore()
     this.settingsRepository = options.settings
+    this.executionEvents = options.executionEvents
     this.connection = options.connection ?? new RuntimeConnection(this.secrets)
   }
   private readonly settingsRepository?: RuntimeSettingsRepository
@@ -78,6 +90,7 @@ export class ForemanRuntimeController {
       linkedSessionIds: () => this.tasks.list().flatMap((task) => task.sessionID ? [task.sessionID] : []),
       reconcile: (sessionId, session) => this.execution.reconcileSession(sessionId, session),
       onEvent: async (event) => {
+        persistRuntimeExecutionEvent(this.tasks, this.executionEvents, event)
         for (const listener of this.eventListeners) listener(event)
         await this.execution.handleRuntimeEvent(event)
       },
@@ -142,4 +155,25 @@ export class ForemanRuntimeController {
 
   /** Stop active resources during app shutdown without changing the user's auto-connect preference. */
   async close(): Promise<void> { await this.dropConnection() }
+}
+
+export function persistRuntimeExecutionEvent(tasks: TaskRepository, repository: ExecutionEventRepository | undefined, event: RuntimeEvent, now = Date.now()): void {
+  if (!repository || !isPersistedExecutionEvent(event.type)) return
+  const properties = event.properties ?? {}
+  const sessionId = typeof properties.sessionID === "string" ? properties.sessionID : undefined
+  if (!sessionId) return
+  const task = tasks.list().find((item) => item.sessionID === sessionId)
+  if (!task) return
+  const part = properties.part && typeof properties.part === "object" ? properties.part as Record<string, unknown> : undefined
+  const id = typeof properties.id === "string" ? properties.id : typeof part?.id === "string" ? part.id : undefined
+  const name = typeof properties.name === "string" ? properties.name : typeof properties.tool === "string" ? properties.tool : typeof part?.tool === "string" ? part.tool : undefined
+  const detail = typeof properties.detail === "string" ? properties.detail : undefined
+  const attempt = typeof properties.attempt === "number" ? properties.attempt : undefined
+  repository.append({
+    id: randomUUID(), taskId: task.id, sessionId,
+    ...(typeof properties.assistantMessageID === "string" ? { assistantMessageId: properties.assistantMessageID } : {}),
+    ...(id ? { toolCallId: id } : {}), type: event.type,
+    ...(name ? { toolName: name } : {}), ...(detail ? { detail } : {}), ...(attempt === undefined ? {} : { attempt }),
+    occurredAt: now,
+  })
 }
