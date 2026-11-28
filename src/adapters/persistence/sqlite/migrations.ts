@@ -127,4 +127,31 @@ export const migrations: Migration[] = [
       `)
     },
   },
+  {
+    version: 5,
+    name: "foreman-owned-conversation-store",
+    up(database) {
+      database.exec(`
+        CREATE TABLE conversation_sessions (
+          session_id TEXT PRIMARY KEY NOT NULL,
+          task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+          last_committed_sequence INTEGER NOT NULL DEFAULT 0 CHECK(last_committed_sequence >= 0),
+          persistence_status TEXT NOT NULL DEFAULT 'persisted' CHECK(persistence_status IN ('persisted', 'degraded')),
+          updated_at INTEGER NOT NULL CHECK(updated_at >= 0)
+        );
+        CREATE INDEX conversation_sessions_task_idx ON conversation_sessions(task_id);
+        CREATE TABLE conversation_messages (
+          session_id TEXT NOT NULL REFERENCES conversation_sessions(session_id) ON DELETE CASCADE,
+          message_id TEXT NOT NULL,
+          ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+          role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+          message_json TEXT NOT NULL CHECK(json_valid(message_json)),
+          updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+          PRIMARY KEY(session_id, message_id),
+          UNIQUE(session_id, ordinal)
+        );
+        CREATE INDEX conversation_messages_order_idx ON conversation_messages(session_id, ordinal);
+      `)
+    },
+  },
 ]

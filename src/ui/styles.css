@@ -160,3 +160,28 @@
 .execution-timeline-copy small{color:#819182;font-size:10px;overflow-wrap:anywhere}
 .execution-timeline-item>time{flex:0 0 auto;color:#819182;font-size:10px}
 @media(max-width:760px){.execution-timeline>summary{min-height:36px}.execution-timeline-item{gap:7px}.execution-timeline-item>time{font-size:9px}}
+
+/* OpenCode-native execution parts rendered inline in their assistant turn. */
+.message-parts{display:grid;gap:10px;min-width:0}.tool-execution{min-width:0;border:1px solid #35483a;border-radius:9px;background:#101a13;overflow:hidden}.tool-execution>summary{display:flex;align-items:center;gap:9px;min-height:42px;padding:9px 11px;cursor:pointer;list-style:none}.tool-execution>summary::-webkit-details-marker{display:none}.tool-execution-icon{width:23px;height:23px;display:grid;place-items:center;flex:0 0 23px;border-radius:6px;background:#26392a;color:#c3e5a7;font-size:13px}.tool-execution>summary strong{color:#dce9d8;font-size:12px}.tool-execution>summary code{flex:0 0 auto;color:#91a58e;font-size:10px}.tool-execution-preview{min-width:0;flex:1;color:#a9b8a6;font:10px/1.4 Consolas,"Cascadia Code",monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tool-execution-status{margin-left:auto;flex:0 0 auto;color:#91a58e;font-size:10px}.tool-status-running,.tool-status-streaming{color:#b8e58f}.tool-status-completed{color:#83c99a}.tool-status-error{color:#ef9b8b}.tool-execution>summary time{color:#839283;font-size:10px}.tool-execution-running,.tool-execution-streaming{border-color:#718d50}.tool-execution-error{border-color:#8a5148}.tool-execution-body{display:grid;gap:10px;padding:0 11px 12px;border-top:1px solid #2a3b2e}.tool-execution-body section{display:grid;gap:5px;min-width:0}.tool-execution-body h5{margin:9px 0 0;color:#9db49a;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}.tool-execution-body pre{max-height:360px;margin:0;padding:9px;border:1px solid #29392d;border-radius:6px;background:#0b120d;color:#d1dfce;font:11px/1.6 Consolas,"Cascadia Code",monospace;white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere}.tool-execution-error pre{border-color:#70453e;color:#ffc0b4}.tool-execution-metadata{border-top:1px solid #29392d;padding-top:7px}.tool-execution-metadata>summary{color:#9db49a;font-size:11px;cursor:pointer}.tool-execution-metadata pre{margin-top:7px}
+@media(max-width:760px){.tool-execution>summary{gap:7px;padding:8px}.tool-execution>summary strong{font-size:11px}.tool-execution-body pre{font-size:10px;max-height:280px}}
+
+/* One assistant turn is one chat bubble; tool calls are grouped inside it. */
+.message-parts{gap:14px}
+.execution-group{min-width:0;border:1px solid #344638;border-radius:10px;background:#111a14;overflow:hidden}
+.execution-group>summary{display:flex;align-items:center;gap:9px;min-height:42px;padding:10px 12px;cursor:pointer;list-style:none;color:#aebdac;font-size:12px}
+.execution-group>summary::-webkit-details-marker{display:none}
+.execution-group>summary strong{color:#dce9d8;font-size:12px;font-weight:650}
+.execution-group>summary>span:nth-of-type(2){color:#849486;font-size:11px}
+.execution-group-indicator{width:19px;height:19px;display:grid;place-items:center;flex:0 0 19px;border-radius:50%;background:#293a2b;color:#a8d878;font-weight:800}
+.execution-group-status{margin-left:auto;color:#8da08d;font-size:11px}
+.execution-group-chevron{color:#7f907f;transition:transform .15s}
+.execution-group[open] .execution-group-chevron{transform:rotate(180deg)}
+.execution-group-active{border-color:#718d50}
+.execution-group-active .execution-group-indicator{animation:live-pulse 1.5s infinite}
+.execution-group-failed{border-color:#8a5148}
+.execution-group-failed .execution-group-indicator{background:#482b27;color:#ef9b8b}
+.execution-group-list{display:grid;gap:6px;padding:0 9px 9px;border-top:1px solid #29392d}
+.execution-group-list>.tool-execution{border-color:#2d3c30;background:#151f18}
+.execution-group-list>.tool-execution>summary{min-height:37px;padding:7px 9px}
+.execution-group-list>.tool-execution .tool-execution-body{background:#101812}
+@media(max-width:760px){.execution-group>summary{gap:7px;padding:9px}.execution-group-status{font-size:10px}.execution-group-list{padding:0 6px 6px}}

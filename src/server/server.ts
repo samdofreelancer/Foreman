@@ -10,7 +10,7 @@ import { basename } from "node:path"
 import { createTask, updateTask, type TaskInput, type TaskPatch, type TaskColumn } from "../domain/task"
 import { createProject, updateProject } from "../domain/project"
 import { createActivityEvent } from "../domain/activity"
-import type { TaskRepository, ProjectRepository, ActivityRepository, ExecutionEventRepository } from "../application/ports/repositories"
+import type { TaskRepository, ProjectRepository, ActivityRepository, ExecutionEventRepository, ConversationRepository } from "../application/ports/repositories"
 import type { TaskExecutionService } from "../application/task-execution"
 import type { ForemanRuntimeController, RuntimeConnectInput } from "./runtime-controller"
 import { InboxService } from "../application/inbox"
@@ -27,7 +27,7 @@ export type ForemanServerOptions = {
   logger?: FastifyServerOptions["logger"]
   staticRoot?: string
   health?: () => unknown
-  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; executionEvents?: ExecutionEventRepository; transaction?: <T>(operation: () => T) => T }
+  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; executionEvents?: ExecutionEventRepository; conversations?: ConversationRepository; transaction?: <T>(operation: () => T) => T }
   execution?: TaskExecutionService
   runtime?: ForemanRuntimeController
   backup?: ForemanBackupManager
@@ -172,7 +172,7 @@ function registerWorkspaceApi(
   runtime?: ForemanRuntimeController,
   backup?: ForemanBackupManager,
 ) {
-  const { tasks, projects, activities, executionEvents } = repositories
+  const { tasks, projects, activities, executionEvents, conversations } = repositories
   const transaction = repositories.transaction ?? (<T>(operation: () => T) => operation())
   const record = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value)
@@ -199,7 +199,7 @@ function registerWorkspaceApi(
     })
     app.post("/api/backup/restore", async (request, reply) => {
       if (!record(request.body) || typeof request.body.token !== "string") return fail(reply, 400, "RESTORE_CONFIRMATION_REQUIRED", "Confirm the current restore preview before replacing Foreman data.")
-      if (runtime?.status.status === "connected" || runtime?.status.status === "stale") return fail(reply, 409, "RUNTIME_MUST_BE_DISCONNECTED", "Disconnect OpenCode before restoring Foreman data. Backup files never contain OpenCode sessions or transcripts.")
+      if (runtime?.status.status === "connected" || runtime?.status.status === "stale") return fail(reply, 409, "RUNTIME_MUST_BE_DISCONNECTED", "Disconnect OpenCode before restoring Foreman data. Backups contain Foreman conversation history but never OpenCode runtime state or credentials.")
       if (tasks.list().some((task) => task.column === "doing")) return fail(reply, 409, "TASK_EXECUTION_ACTIVE", "A task is still marked Doing. Wait for execution to finish or reconcile it before restoring.")
       try { return { result: backup.confirmRestore(request.body.token) } }
       catch (error) { return fail(reply, 409, "RESTORE_FAILED", error instanceof Error ? error.message : "Restore could not be completed.") }
@@ -298,11 +298,12 @@ function registerWorkspaceApi(
   app.get<{ Params: { id: string } }>("/api/tasks/:id", async (request, reply) => {
     const task = tasks.getById(request.params.id)
     if (!task) return fail(reply, 404, "TASK_NOT_FOUND", "Task not found.")
-    const gateway = runtime?.activeGateway
-    const messages = task.sessionID && gateway?.readSessionMessages
-      ? await gateway.readSessionMessages(task.sessionID)
-      : []
-    return { task, activity: activities.listForTask(task.id), messages, executionEvents: executionEvents?.listForTask(task.id) ?? [] }
+    const messages = conversations?.listForTask(task.id) ?? []
+    const storedPersistence = conversations?.stateForTask(task.id)
+    const persistence = runtime?.isConversationPersistenceDegraded?.(task.id)
+      ? { status: "degraded" as const, lastCommittedSequence: storedPersistence?.lastCommittedSequence ?? 0, updatedAt: Date.now() }
+      : storedPersistence ?? { status: "persisted" as const, lastCommittedSequence: 0, updatedAt: 0 }
+    return { task, activity: activities.listForTask(task.id), messages, persistence, executionEvents: executionEvents?.listForTask(task.id) ?? [] }
   })
   app.get<{ Params: { id: string } }>("/api/tasks/:id/events", async (request, reply) => {
     const task = tasks.getById(request.params.id)

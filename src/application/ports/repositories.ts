@@ -1,6 +1,7 @@
 import type { ActivityEvent } from "../../domain/activity"
 import type { Project } from "../../domain/project"
 import type { Task } from "../../domain/task"
+import type { ConversationMessage } from "../../domain/conversation"
 
 export interface TaskRepository {
   create(task: Task): void
@@ -47,6 +48,15 @@ export type ExecutionEvent = {
 export interface ExecutionEventRepository {
   append(event: ExecutionEvent): void
   listForTask(taskId: string): ExecutionEvent[]
+}
+
+export type ConversationPersistenceState = { status: "persisted" | "degraded"; lastCommittedSequence: number; updatedAt: number }
+export interface ConversationRepository {
+  saveSnapshot(taskId: string, sessionId: string, messages: ConversationMessage[], now: number): ConversationPersistenceState
+  markDegraded(taskId: string, sessionId: string, now: number): void
+  markAllDegraded(now: number): void
+  listForTask(taskId: string): ConversationMessage[]
+  stateForTask(taskId: string): ConversationPersistenceState | undefined
 }
 
 export interface TransactionRunner {

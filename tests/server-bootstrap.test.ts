@@ -24,7 +24,7 @@ describe("standalone application bootstrap", () => {
     const directory = join(temporaryDirectory(), "nested", "data")
     const app = initializeForeman({ dataDirectory: directory })
     expect(app.databasePath).toBe(join(directory, "foreman.sqlite"))
-    expect(app.health()).toEqual({ status: "ready", schemaVersion: 4 })
+    expect(app.health()).toEqual({ status: "ready", schemaVersion: 5 })
     expect(app.executionEvents).toBeDefined()
     app.close()
   })
@@ -48,7 +48,7 @@ describe("standalone application bootstrap", () => {
     seed.close()
 
     const corrupted = Buffer.from(readFileSync(databasePath))
-    corrupted[Math.floor(corrupted.length / 2)] ^= 0xff
+    corrupted[0] ^= 0xff
     writeFileSync(databasePath, corrupted)
     const before = Buffer.from(corrupted)
 

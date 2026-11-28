@@ -247,8 +247,9 @@ disconnect it, and reconnect; verify the status and task states are correctly re
   source of truth for session transcripts and runtime execution state.
 - **FR-019**: The application MUST provide an explicit user-initiated backup/export and
   restore/import path for its SQLite-backed Foreman data. Backup operations MUST NOT
-  require OpenCode to be running and MUST NOT include OpenCode credentials, provider
-  secrets, or session transcripts.
+  require OpenCode to be running and MUST include Foreman-owned normalized conversation
+  history and supported tool interaction details. Backups MUST NOT include OpenCode
+  credentials, provider secrets, or secrets redacted from conversation content.
 
 ### Security and Privacy Requirements
 
@@ -266,8 +267,10 @@ disconnect it, and reconnect; verify the status and task states are correctly re
   reachable control endpoint by default.
 - **SEC-004**: Destructive or execution-affecting actions MUST require an explicit user
   gesture and clear action semantics.
-- **SEC-005**: Task export files MUST be treated as user data and MUST NOT include
-  OpenCode credentials, provider secrets, or unrelated session transcripts.
+- **SEC-005**: Task export and backup files MUST be treated as user data and MUST NOT
+  include OpenCode credentials, provider secrets, or secrets redacted from conversation
+  content. Foreman-owned normalized conversation history is included in full backups as
+  defined by Constitution Article IX.
 
 ### Key Entities
 
@@ -359,10 +362,11 @@ architecture and plugin-host lifecycle are not valid implementation assumptions.
    shutdown without losing task data or creating duplicate sessions.
 3. **Persistence and backup — RESOLVED**: The standalone application uses a local SQLite
    database as the source of truth for Foreman-owned tasks, projects, and activity.
-   OpenCode remains authoritative for session transcripts and runtime execution state.
-   Backup/export and restore/import are explicit user-initiated operations, independent
-   of OpenCode availability; backup packages exclude credentials, provider secrets, and
-   session transcripts.
+   OpenCode remains authoritative for runtime execution state and the upstream source
+   used to reconcile Foreman's normalized conversation copy. Backup/export and
+   restore/import are explicit user-initiated operations, independent of OpenCode
+   availability; full backups include Foreman-owned conversation history and supported
+   tool interaction details while excluding credentials and redacted secrets.
 4. **Plugin transition — RESOLVED**: Remove the existing OpenCode plugin from the target
    product. Do not build a migration bridge or import workflow. The standalone app starts
    with a new SQLite database; existing plugin tasks/projects/session links are not

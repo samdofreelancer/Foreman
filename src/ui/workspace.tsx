@@ -6,14 +6,16 @@ import type { Project } from "../domain/project"
 import type { ActivityEvent } from "../domain/activity"
 import type { AttentionItem } from "../application/inbox"
 import { toolActivityLabel } from "../domain/execution-timeline"
+import { groupAssistantTurns, isLiveAssistantMessagePersisted, mergeLiveAssistantMessage } from "../domain/conversation"
 import type { AppRoute } from "./routes"
 
 type RuntimeView = { status: "connected" | "stale" | "connecting" | "disconnected"; mode?: "managed" | "external"; version?: string; reason?: string; sessionBaseUrl?: string }
 type SavedRuntimeSettings = { mode: "managed" | "external"; endpoint?: string; executable?: string; username?: string; credentialRequired: boolean; autoConnect: boolean; updatedAt: number }
 type HealthView = { status: "ok" | "degraded"; server?: { status: string; uptimeSeconds: number; nodeVersion: string }; database?: { status: string; schemaVersion: number; message?: string }; runtime?: RuntimeView }
-type BackupPreview = { token: string; manifest: { createdAt: string; schemaVersion: number; databaseBytes: number }; counts: { tasks: number; projects: number; activities: number; executionEvents?: number } }
-type TaskMessage = { id: string; role: "user" | "assistant"; text: string; createdAt: number; model?: { providerID: string; id: string } }
-type PersistedExecutionEvent = { id: string; taskId: string; sessionId: string; assistantMessageId?: string; toolCallId?: string; type: string; toolName?: string; detail?: string; attempt?: number; occurredAt: number }
+type BackupPreview = { token: string; manifest: { createdAt: string; schemaVersion: number; databaseBytes: number }; counts: { tasks: number; projects: number; activities: number; executionEvents?: number; conversationMessages?: number } }
+type TaskMessagePart = { type: "text"; text: string } | { type: "tool"; id: string; name: string; status: "running" | "completed" | "error" | "streaming"; input?: Record<string, unknown>; output?: string; error?: string; metadata?: Record<string, unknown>; truncated?: boolean; startedAt: number; finishedAt?: number }
+type TaskMessage = { id: string; role: "user" | "assistant"; text: string; createdAt: number; finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"; model?: { providerID: string; id: string }; parts?: TaskMessagePart[]; truncated?: boolean }
+type ConversationPersistenceView = { status: "persisted" | "degraded"; lastCommittedSequence: number; updatedAt: number }
 type Props = { route: AppRoute; csrfToken: string; onNavigate(path: AppRoute): void; onRuntimeChange(status: RuntimeView): void; onInboxCountChange(count: number): void }
 const columns: Array<{ id: TaskColumn; label: string; hint: string }> = [
   { id: "todo", label: "Todo", hint: "Ideas and upcoming work" },
@@ -21,6 +23,7 @@ const columns: Array<{ id: TaskColumn; label: string; hint: string }> = [
   { id: "doing", label: "Doing", hint: "Controlled by OpenCode" },
   { id: "done", label: "Done", hint: "Completed work" },
 ]
+const expandedExecutionDetails = new Set<string>()
 
 async function request<T>(path: string, csrf: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -50,57 +53,6 @@ function projectLabel(task: Task) {
 
 function formatDate(value: number) {
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(value)
-}
-
-function formatTime(value: number) {
-  return new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(value)
-}
-
-function isExecutionTimelineEvent(type: string) {
-  return /^session\.(execution\.(started|succeeded|failed|interrupted)|idle|step\.(started|first-token|ended|failed)|tool\.(input\.started|success|failed)|retry\.scheduled)$/.test(type)
-}
-
-function executionEventLabel(event: PersistedExecutionEvent) {
-  if (event.type.startsWith("session.tool.")) {
-    const label = event.toolName ? toolActivityLabel(event.toolName) : "Tool"
-    return `${label} · ${event.type === "session.tool.input.started" ? "started" : event.type === "session.tool.success" ? "completed" : "failed"}`
-  }
-  const labels: Record<string, string> = {
-    "session.execution.started": "Execution started", "session.execution.succeeded": "Execution completed",
-    "session.execution.failed": "Execution failed", "session.execution.interrupted": "Execution interrupted",
-    "session.idle": "Session idle", "session.step.started": "Model step started",
-    "session.step.first-token": "First token received", "session.step.ended": "Model step ended",
-    "session.step.failed": "Model step failed", "session.retry.scheduled": "Retry scheduled",
-  }
-  return labels[event.type] ?? event.type
-}
-
-function executionEventStatus(event: PersistedExecutionEvent, events: PersistedExecutionEvent[] = []) {
-  if (event.type === "session.tool.input.started" && event.toolCallId) {
-    const completion = events.find((candidate) => candidate.sessionId === event.sessionId && candidate.toolCallId === event.toolCallId
-      && (candidate.type === "session.tool.success" || candidate.type === "session.tool.failed"))
-    if (completion) return completion.type === "session.tool.success" ? "succeeded" : "failed"
-  }
-  if (event.type === "session.execution.started") {
-    const completion = events.find((candidate) => candidate.sessionId === event.sessionId
-      && ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "session.idle"].includes(candidate.type)
-      && candidate.occurredAt >= event.occurredAt)
-    if (completion) return completion.type === "session.execution.failed" || completion.type === "session.execution.interrupted" ? "failed" : "succeeded"
-  }
-  if (event.type === "session.step.started" && event.assistantMessageId) {
-    const completion = events.find((candidate) => candidate.assistantMessageId === event.assistantMessageId
-      && (candidate.type === "session.step.ended" || candidate.type === "session.step.failed"))
-    if (completion) return completion.type === "session.step.failed" ? "failed" : "succeeded"
-  }
-  if (event.type.endsWith(".failed") || event.type === "session.execution.interrupted") return "failed"
-  if (event.type.endsWith(".succeeded") || event.type === "session.idle" || event.type === "session.step.ended" || event.type === "session.step.first-token" || event.type === "session.tool.success") return "succeeded"
-  return "running"
-}
-
-function executionEventDetail(event: PersistedExecutionEvent) {
-  if (event.detail) return event.detail
-  if (event.attempt !== undefined) return `Attempt ${event.attempt}`
-  return event.toolName ?? ""
 }
 
 type InlinePart = { type: "text" | "strong" | "emphasis" | "strike" | "code" | "link"; value: string; href?: string }
@@ -206,6 +158,53 @@ function MessageMarkdown(props: { source: string }) {
   }}</For></div>
 }
 
+function ToolExecutionPart(props: { part: Extract<TaskMessagePart, { type: "tool" }> }) {
+  const part = () => props.part
+  const disclosureKey = `tool:${part().id}`
+  const [expanded, setExpanded] = createSignal(expandedExecutionDetails.has(disclosureKey))
+  const active = () => part().status === "running" || part().status === "streaming"
+  const statusLabel = () => part().status === "completed" ? "Completed" : part().status === "error" ? "Failed" : part().status === "streaming" ? "Preparing" : "Running"
+  const duration = () => { const end = part().finishedAt; return end !== undefined && end >= part().startedAt ? `${((end - part().startedAt) / 1000).toFixed(1)}s` : undefined }
+  const input = () => part().input ? JSON.stringify(part().input, null, 2) : "No input details reported"
+  const inputPreview = () => {
+    const fields = part().input ?? {}
+    const preferred = ["command", "filePath", "path", "pattern", "query", "url", "description"]
+    const entry = preferred.map((key) => [key, fields[key]] as const).find(([, value]) => typeof value === "string" && value.trim())
+      ?? Object.entries(fields).find(([, value]) => typeof value === "string" && value.trim())
+    return entry ? String(entry[1]).replace(/\s+/g, " ").slice(0, 140) : ""
+  }
+  const metadata = () => part().metadata ? JSON.stringify(part().metadata, null, 2) : ""
+  return <details class={`tool-execution tool-execution-${part().status}`} open={active() || expanded()}>
+    <summary onClick={(event) => { event.preventDefault(); const next = !expanded(); if (next) expandedExecutionDetails.add(disclosureKey); else expandedExecutionDetails.delete(disclosureKey); setExpanded(next) }}><span class="tool-execution-icon">{part().name === "bash" ? "⌘" : part().name === "edit" || part().name === "write" ? "✎" : "⚙"}</span><strong>{toolActivityLabel(part().name)}</strong><code>{part().name}</code><small class="tool-execution-preview">{inputPreview()}</small><span class={`tool-execution-status tool-status-${part().status}`}>{statusLabel()}</span><Show when={duration()}><time>{duration()}</time></Show></summary>
+    <div class="tool-execution-body">
+      <section><h5>Input</h5><pre>{input()}</pre></section>
+      <Show when={part().truncated}><p class="form-note">This tool payload was truncated to protect storage limits. The displayed content is not complete.</p></Show>
+      <Show when={part().output}><section><h5>Output</h5><pre>{part().output}</pre></section></Show>
+      <Show when={part().error}><section class="tool-execution-error"><h5>Error</h5><pre>{part().error}</pre></section></Show>
+      <Show when={metadata()}><details class="tool-execution-metadata"><summary>Additional metadata / file diff</summary><pre>{metadata()}</pre></details></Show>
+    </div>
+  </details>
+}
+
+function MessageParts(props: { message: TaskMessage }) {
+  const tools = () => props.message.parts?.filter((part): part is Extract<TaskMessagePart, { type: "tool" }> => part.type === "tool") ?? []
+  const active = () => tools().some((part) => part.status === "running" || part.status === "streaming")
+  const disclosureKey = `group:${props.message.id}`
+  const [expanded, setExpanded] = createSignal(expandedExecutionDetails.has(disclosureKey))
+  const failed = () => tools().some((part) => part.status === "error")
+  const summary = () => active() ? "Working" : failed() ? "Completed with errors" : "Worked"
+  return <div class="message-parts">
+    <Show when={props.message.truncated}><p class="form-note">This message was truncated to stay within Foreman storage limits.</p></Show>
+    <Show when={tools().length > 0}>
+      <details class={`execution-group ${active() ? "execution-group-active" : ""} ${failed() ? "execution-group-failed" : ""}`} open={active() || expanded()}>
+        <summary onClick={(event) => { event.preventDefault(); const next = !expanded(); if (next) expandedExecutionDetails.add(disclosureKey); else expandedExecutionDetails.delete(disclosureKey); setExpanded(next) }}><span class="execution-group-indicator">{active() ? "◌" : failed() ? "!" : "✓"}</span><strong>{summary()}</strong><span>{tools().length} {tools().length === 1 ? "operation" : "operations"}</span><span class="execution-group-status">{active() ? "In progress" : failed() ? "Needs attention" : "Finished"}</span><span class="execution-group-chevron">⌄</span></summary>
+        <div class="execution-group-list"><For each={tools()}>{(part) => <ToolExecutionPart part={part}/>}</For></div>
+      </details>
+    </Show>
+    <Show when={props.message.text.trim()}><MessageMarkdown source={props.message.text}/></Show>
+  </div>
+}
+
 function executionLabel(task: Task, runtime: RuntimeView) {
   if (!task.sessionID) return task.startPending ? "Unknown · inspect OpenCode before retrying" : "Not started"
   if (task.initialPromptState === "pending") return "Unknown · initial prompt delivery was interrupted"
@@ -256,11 +255,21 @@ export function Workspace(props: Props) {
   const [restorePreview, setRestorePreview] = createSignal<BackupPreview>()
   const [followUpText, setFollowUpText] = createSignal("")
   const [taskMessages, setTaskMessages] = createSignal<TaskMessage[]>([])
+  const [conversationPersistence, setConversationPersistence] = createSignal<ConversationPersistenceView>()
   const [liveProgress, setLiveProgress] = createSignal("")
   const [liveProgressActive, setLiveProgressActive] = createSignal(false)
   const [liveExecutionStarted, setLiveExecutionStarted] = createSignal(false)
-  const [executionEvents, setExecutionEvents] = createSignal<PersistedExecutionEvent[]>([])
   const [liveMessage, setLiveMessage] = createSignal<{ id: string; text: string; createdAt: number }>()
+  const conversationMessages = createMemo(() => {
+    const grouped = groupAssistantTurns(taskMessages())
+    return mergeLiveAssistantMessage(grouped, liveMessage())
+  })
+  const conversationPersistenceLabel = createMemo(() => {
+    if (conversationPersistence()?.status === "degraded") return "Persistence needs recovery"
+    const liveNotPersisted = !!liveMessage() && !isLiveAssistantMessagePersisted(groupAssistantTurns(taskMessages()), liveMessage())
+    if (liveProgressActive() || liveNotPersisted) return "Pending save to Foreman"
+    return conversationPersistence()?.lastCommittedSequence ? "Saved in Foreman" : "Syncing to Foreman"
+  })
   let pullRefreshStartY: number | undefined
 
   const handleTaskViewTouchStart = (event: TouchEvent) => {
@@ -382,10 +391,10 @@ export function Workspace(props: Props) {
     return task ? `${task.id}:${task.sessionID ?? ""}` : ""
   }, () => {
     const task = selected()
-    setExecutionEvents([])
-    if (!task?.sessionID) { setTaskMessages([]); setLiveProgress(""); setLiveProgressActive(false); setLiveMessage(undefined); return }
+    if (!task?.sessionID) { setTaskMessages([]); setConversationPersistence(undefined); setLiveProgress(""); setLiveProgressActive(false); setLiveMessage(undefined); return }
     let active = true
     let initialConversationLoaded = false
+    let latestConversationRequest = 0
     const stream = new EventSource(`/api/tasks/${encodeURIComponent(task.id)}/events`)
     stream.addEventListener("progress", (raw) => {
       if (!active) return
@@ -393,25 +402,11 @@ export function Workspace(props: Props) {
         const event = JSON.parse((raw as MessageEvent<string>).data) as { type: string; properties?: Record<string, unknown> }
         const properties = event.properties ?? {}
         const messageId = typeof properties.assistantMessageID === "string" ? properties.assistantMessageID : undefined
-        if (isExecutionTimelineEvent(event.type) && typeof properties.sessionID === "string") {
-          const liveEvent: PersistedExecutionEvent = {
-            id: `${Date.now()}-${crypto.randomUUID()}`, taskId: task.id, sessionId: properties.sessionID as string,
-            ...(messageId ? { assistantMessageId: messageId } : {}),
-            ...(typeof properties.id === "string" ? { toolCallId: properties.id } : {}),
-            type: event.type, ...(typeof properties.name === "string" ? { toolName: properties.name } : {}),
-            ...(typeof properties.detail === "string" ? { detail: properties.detail } : {}),
-            ...(typeof properties.attempt === "number" ? { attempt: properties.attempt } : {}), occurredAt: Date.now(),
-          }
-          setExecutionEvents((current) => current.some((item) => item.type === liveEvent.type
-            && item.sessionId === liveEvent.sessionId && item.assistantMessageId === liveEvent.assistantMessageId
-            && item.toolCallId === liveEvent.toolCallId && item.attempt === liveEvent.attempt)
-            ? current : [...current, liveEvent].slice(-500))
-        }
-        if (event.type === "session.execution.started") { setLiveExecutionStarted(true); setLiveProgress("OpenCode đã bắt đầu xử lý · đang khởi động…"); setLiveProgressActive(true) }
-        else if (event.type === "session.step.started") { setLiveExecutionStarted(true); setLiveProgress("OpenCode đang phân tích và xử lý yêu cầu…"); setLiveProgressActive(true) }
+        if (event.type === "session.execution.started") { setLiveExecutionStarted(true); setLiveProgress("OpenCode execution started…"); setLiveProgressActive(true) }
+        else if (event.type === "session.step.started") { setLiveExecutionStarted(true); setLiveProgress("OpenCode is analyzing and processing the request…"); setLiveProgressActive(true) }
         else if (event.type === "session.text.delta" && messageId && typeof properties.delta === "string") {
           setLiveExecutionStarted(true)
-          setLiveProgress("Đang tạo câu trả lời…")
+          setLiveProgress("Generating response…")
           setLiveProgressActive(true)
           setLiveMessage((current) => current?.id === messageId
             ? { ...current, text: current.text + properties.delta as string }
@@ -419,27 +414,31 @@ export function Workspace(props: Props) {
           scheduleLatestMessageScroll()
         } else if (event.type === "session.tool.input.started") {
           setLiveExecutionStarted(true)
-          setLiveProgress(`Đang chạy công cụ: ${typeof properties.name === "string" ? properties.name : "tool"}…`)
+          setLiveProgress(`Running tool: ${typeof properties.name === "string" ? properties.name : "tool"}…`)
           setLiveProgressActive(true)
-        } else if (event.type === "session.tool.success") { setLiveProgress("Công cụ đã hoàn thành · OpenCode đang tiếp tục…"); setLiveProgressActive(true) }
-        else if (event.type === "session.tool.failed") { setLiveProgress("Một công cụ gặp lỗi · OpenCode đang xử lý…"); setLiveProgressActive(true) }
+          void loadConversation()
+        } else if (event.type === "session.tool.success") { setLiveProgress("Tool completed · syncing result…"); setLiveProgressActive(true); void loadConversation() }
+        else if (event.type === "session.tool.failed") { setLiveProgress("A tool failed · syncing result…"); setLiveProgressActive(true); void loadConversation() }
+        else if (event.type === "session.tool.progress") { void loadConversation() }
+        else if (event.type === "session.message.content.updated") { void loadConversation() }
         else if (event.type === "session.retry.scheduled") { setLiveProgress("OpenCode đang thử lại sau sự cố tạm thời…"); setLiveProgressActive(true) }
-        else if (event.type === "session.step.ended") { setLiveProgress("Đang hoàn thiện kết quả…"); setLiveProgressActive(true) }
+        else if (event.type === "session.step.ended") { setLiveProgress("Finalizing response…"); setLiveProgressActive(true) }
         else if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
-          setLiveProgress("Đã hoàn tất · đang đồng bộ lịch sử…")
-          void loadConversation().finally(() => { setLiveProgress("Đã nhận phản hồi từ OpenCode."); setLiveProgressActive(false) })
-        } else if (event.type === "session.execution.failed") { setLiveProgress("OpenCode kết thúc với lỗi."); setLiveProgressActive(false) }
-        else if (event.type === "session.execution.interrupted") { setLiveProgress("OpenCode đã dừng thực thi."); setLiveProgressActive(false) }
+          setLiveProgress("Execution completed · syncing history…")
+          void loadConversation().finally(() => { setLiveProgress("Response received from OpenCode."); setLiveProgressActive(false) })
+        } else if (event.type === "session.execution.failed") { setLiveProgress("OpenCode execution failed."); setLiveProgressActive(false) }
+        else if (event.type === "session.execution.interrupted") { setLiveProgress("OpenCode execution interrupted."); setLiveProgressActive(false) }
       } catch { /* Ignore malformed events; the persisted conversation remains authoritative. */ }
     })
     stream.onerror = () => { if (active && stream.readyState === EventSource.CONNECTING) { setLiveProgress("Mất kết nối cập nhật trực tiếp · đang kết nối lại…"); setLiveProgressActive(true) } }
     const loadConversation = async () => {
+      const requestId = ++latestConversationRequest
       try {
-        const detail = await request<{ task: Task; messages: TaskMessage[]; activity: ActivityEvent[]; executionEvents?: PersistedExecutionEvent[] }>(`/api/tasks/${task.id}`, props.csrfToken)
-        if (!active) return
+        const detail = await request<{ task: Task; messages: TaskMessage[]; activity: ActivityEvent[]; persistence?: ConversationPersistenceView }>(`/api/tasks/${task.id}`, props.csrfToken)
+        if (!active || requestId !== latestConversationRequest) return
         setTaskMessages(detail.messages)
-        setExecutionEvents(detail.executionEvents ?? [])
-        if (liveMessage() && detail.messages.some((message) => message.id === liveMessage()!.id)) setLiveMessage(undefined)
+        setConversationPersistence(detail.persistence)
+        if (isLiveAssistantMessagePersisted(detail.messages, liveMessage())) setLiveMessage(undefined)
         if (!initialConversationLoaded) {
           initialConversationLoaded = true
           scheduleLatestMessageScroll()
@@ -458,12 +457,12 @@ export function Workspace(props: Props) {
     const runtimeInterval = window.setInterval(() => {
       void request<{ runtime: RuntimeView }>("/api/runtime", props.csrfToken).then(({ runtime }) => {
         if (active && runtime.status !== "connected" && liveProgressActive()) {
-          setLiveProgress("OpenCode đã mất kết nối · kiểm tra lại runtime trong Settings.")
+          setLiveProgress("OpenCode disconnected · check the runtime in Settings.")
           setLiveProgressActive(false)
         }
       }).catch(() => {
         if (active && liveProgressActive()) {
-          setLiveProgress("Không thể xác nhận kết nối OpenCode · đang thử kết nối lại…")
+          setLiveProgress("Cannot verify OpenCode connection · reconnecting…")
           setLiveProgressActive(false)
         }
       })
@@ -687,15 +686,15 @@ export function Workspace(props: Props) {
     setRuntimeBusy(true); setError("")
     setLiveMessage(undefined)
     setLiveExecutionStarted(false)
-    setLiveProgress("Đang gửi yêu cầu tới OpenCode…")
+    setLiveProgress("Sending request to OpenCode…")
     setLiveProgressActive(true)
     try {
       await request(`/api/tasks/${task.id}/follow-up`, props.csrfToken, "POST", { text })
-      if (!liveExecutionStarted()) setLiveProgress("Đã gửi yêu cầu · đang chờ OpenCode bắt đầu xử lý…")
+      if (!liveExecutionStarted()) setLiveProgress("Request sent · waiting for OpenCode to start…")
       setFollowUpText("")
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Follow-up could not be sent."
-      setLiveProgress(`Không thể gửi yêu cầu: ${message}`)
+      setLiveProgress(`Could not send request: ${message}`)
       setLiveProgressActive(false)
       setError(message)
     }
@@ -754,7 +753,7 @@ export function Workspace(props: Props) {
     </Show>
     <Show when={!loading() && props.route === "/settings"}>
       <section class="health-panel"><div class="section-heading"><div><p class="eyebrow">SYSTEM STATUS</p><h2>Application health</h2><p>Foreman service, local persistence and OpenCode are monitored independently.</p></div><button class="button button-quiet" onClick={() => void refreshOperationalStatus()}>Refresh status</button></div><div class="health-grid"><article class="health-card"><span class={`health-indicator ${healthInfo()?.server?.status === "ready" ? "health-good" : "health-bad"}`}/><div><strong>Foreman server</strong><span>{healthInfo()?.server?.status === "ready" ? "Running" : "Unavailable"}</span><small>{healthInfo()?.server ? `Node ${healthInfo()!.server!.nodeVersion} · uptime ${healthInfo()!.server!.uptimeSeconds}s` : "Status unavailable"}</small></div></article><article class="health-card"><span class={`health-indicator ${healthInfo()?.database?.status === "ready" ? "health-good" : "health-bad"}`}/><div><strong>SQLite database</strong><span>{healthInfo()?.database?.status === "ready" ? "Healthy" : "Degraded"}</span><small>{healthInfo()?.database ? `Schema v${healthInfo()!.database!.schemaVersion}` : "Status unavailable"}{healthInfo()?.database?.message ? ` · ${healthInfo()!.database!.message}` : ""}</small></div></article><article class="health-card"><span class={`health-indicator ${runtimeStatus().status === "connected" ? "health-good" : runtimeStatus().status === "stale" ? "health-warn" : "health-muted"}`}/><div><strong>OpenCode runtime</strong><span>{runtimeStatus().status === "connected" ? `Connected · ${runtimeStatus().version ?? "2.4.x"}` : runtimeStatus().status === "stale" ? "Connection stale" : runtimeStatus().status}</span><small>{runtimeStatus().mode ? `${runtimeStatus().mode} mode` : "Independent of Foreman app health"}{runtimeStatus().reason ? ` · ${runtimeStatus().reason}` : ""}</small></div></article></div></section>
-      <section class="backup-panel"><div class="section-heading"><div><p class="eyebrow">DATA SAFETY</p><h2>Backup & restore</h2><p>Export Foreman tasks, projects, activity and execution history. Works while OpenCode is offline.</p></div><button class="button button-primary" disabled={backupBusy() || healthInfo()?.database?.status !== "ready"} onClick={() => void downloadBackup()}>{backupBusy() ? "Preparing…" : "Download backup"}</button></div><div class="backup-policy"><span>Included: tasks, projects, activity, execution history and schema</span><span>Excluded: OpenCode credentials, connection settings and transcripts</span></div><label class="backup-upload">Restore from backup<input type="file" accept=".fbackup,application/vnd.foreman.backup" disabled={backupBusy()} onChange={previewBackupRestore}/><small>Select a .fbackup file to validate it and preview its contents. Current data is not changed during preview.</small></label><Show when={restorePreview()}><div class="restore-preview"><div><strong>Backup verified</strong><span>Created {new Date(restorePreview()!.manifest.createdAt).toLocaleString()} · schema v{restorePreview()!.manifest.schemaVersion}</span></div><div class="restore-counts"><span>{restorePreview()!.counts.tasks} tasks</span><span>{restorePreview()!.counts.projects} projects</span><span>{restorePreview()!.counts.activities} activity records</span><span>{restorePreview()!.counts.executionEvents ?? 0} execution events</span></div><p>Restore replaces current Foreman data. Disconnect OpenCode and ensure no task is running before confirming. A rollback copy of the current database will be retained.</p><div class="detail-actions"><button class="button button-danger" disabled={backupBusy() || runtimeStatus().status === "connected" || runtimeStatus().status === "stale"} onClick={() => void confirmBackupRestore()}>Confirm restore</button><button class="button button-quiet" disabled={backupBusy()} onClick={() => setRestorePreview(undefined)}>Cancel</button></div></div></Show><Show when={backupNotice()}><p class="backup-success" role="status">{backupNotice()}</p></Show></section>
+      <section class="backup-panel"><div class="section-heading"><div><p class="eyebrow">DATA SAFETY</p><h2>Backup & restore</h2><p>Export Foreman tasks, projects, activity, execution history and conversation history. Works while OpenCode is offline.</p></div><button class="button button-primary" disabled={backupBusy() || healthInfo()?.database?.status !== "ready"} onClick={() => void downloadBackup()}>{backupBusy() ? "Preparing…" : "Download backup"}</button></div><div class="backup-policy"><span>Included: tasks, projects, activity, execution history, conversations and tool details</span><span>Excluded: OpenCode credentials, connection settings and redacted secrets</span></div><label class="backup-upload">Restore from backup<input type="file" accept=".fbackup,application/vnd.foreman.backup" disabled={backupBusy()} onChange={previewBackupRestore}/><small>Select a .fbackup file to validate it and preview its contents. Current data is not changed during preview.</small></label><Show when={restorePreview()}><div class="restore-preview"><div><strong>Backup verified</strong><span>Created {new Date(restorePreview()!.manifest.createdAt).toLocaleString()} · schema v{restorePreview()!.manifest.schemaVersion}</span></div><div class="restore-counts"><span>{restorePreview()!.counts.tasks} tasks</span><span>{restorePreview()!.counts.projects} projects</span><span>{restorePreview()!.counts.activities} activity records</span><span>{restorePreview()!.counts.executionEvents ?? 0} execution events</span><span>{restorePreview()!.counts.conversationMessages ?? 0} conversation messages</span></div><p>Restore replaces current Foreman data. Disconnect OpenCode and ensure no task is running before confirming. A rollback copy of the current database will be retained.</p><div class="detail-actions"><button class="button button-danger" disabled={backupBusy() || runtimeStatus().status === "connected" || runtimeStatus().status === "stale"} onClick={() => void confirmBackupRestore()}>Confirm restore</button><button class="button button-quiet" disabled={backupBusy()} onClick={() => setRestorePreview(undefined)}>Cancel</button></div></div></Show><Show when={backupNotice()}><p class="backup-success" role="status">{backupNotice()}</p></Show></section>
       <section class="runtime-settings-panel">
         <div class="section-heading"><div><p class="eyebrow">OPENCODE RUNTIME</p><h2>{runtimeStatus().status === "connected" ? "Runtime connected" : "Connect a runtime"}</h2><p>{runtimeStatus().status === "connected" ? `OpenCode ${runtimeStatus().version ?? "2.4.x"} · ${runtimeStatus().mode ?? "runtime"} mode` : "Foreman requires an OpenCode 2.4.x server. Your global CLI is not modified."}</p></div><div class="runtime-header-actions"><Show when={runtimeStatus().status === "connected"}><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void disconnectRuntime()}>Disconnect</button></Show><Show when={runtimeStatus().status !== "connected" && savedRuntimeSettings()}><button class="button button-primary" disabled={runtimeBusy() || savedRuntimeSettings()!.credentialRequired} onClick={() => void reconnectRuntime()}>{runtimeBusy() ? "Reconnecting…" : "Reconnect saved runtime"}</button></Show></div></div>
         <Show when={savedRuntimeSettings()}><div class="saved-runtime-note"><strong>Saved connection</strong><span>{savedRuntimeSettings()!.mode === "managed" ? `Managed · ${savedRuntimeSettings()!.executable || "opencode on PATH"}` : `External · ${savedRuntimeSettings()!.endpoint}`}</span><small>{savedRuntimeSettings()!.autoConnect ? "Automatically reconnects when Foreman starts." : "Auto-connect is off. Use Reconnect to start this saved configuration."}{savedRuntimeSettings()!.credentialRequired ? " Password is not persisted; enter it again to reconnect." : ""}</small></div></Show>
@@ -771,7 +770,7 @@ export function Workspace(props: Props) {
       </section>
     </Show>
 
-    <Show when={selected() && !editing()}><div class="task-view" onClick={closeTaskOptionsOnOutsideClick} onTouchStart={handleTaskViewTouchStart} onTouchEnd={handleTaskViewTouchEnd} onTouchCancel={() => { pullRefreshStartY = undefined }}><section class="task-detail" role="region" aria-label="Task details"><div class="task-title-row"><div class="task-title-copy"><h2 id="detail-title">{selected()!.title}</h2></div><details class="task-options"><summary aria-label="Task options" title="Task options">...</summary><div class="task-options-menu"><button type="button" onClick={openEdit}>Edit task</button><button type="button" class="task-option-danger" disabled={!!selected()!.sessionID || !!selected()!.startPending} onClick={() => void deleteSelected()}>Delete task</button><button type="button" onClick={() => setSelected(undefined)}>Close task details</button><div class="task-options-divider"/><details class="task-options-section"><summary>Task information</summary><div class="task-metadata-content"><div class="detail-field"><span>Description</span><strong>{selected()!.description || "No description provided."}</strong></div><div class="detail-field"><span>Status</span><select aria-label="Task status" disabled={selected()!.column === "doing"} value={selected()!.column} onChange={(event) => void moveTask(selected()!, event.currentTarget.value as TaskColumn)}><option value="todo">Todo</option><option value="ready">Ready</option><option value="doing" disabled>Doing - runtime controlled</option><option value="done">Done</option></select></div><div class="detail-field"><span>Project directory</span><code>{selected()!.projectDirectory}</code></div><div class="detail-field"><span>Agent</span><strong>{selected()!.agent || "build"}</strong></div><div class="detail-field"><span>Model</span><strong>{selected()!.model ? selected()!.model!.providerID + " / " + selected()!.model!.id : "Not specified"}</strong></div><div class="detail-field"><span>OpenCode session</span><strong>{selected()!.sessionID || "Not started"}<Show when={selected()!.sessionID && runtimeStatus().sessionBaseUrl}><a class="session-open-link" href={runtimeStatus().sessionBaseUrl + "/" + encodeURIComponent(selected()!.sessionID!)} target="_blank" rel="noreferrer">Open in OpenCode</a></Show></strong></div><div class="detail-field"><span>Execution state</span><strong>{executionLabel(selected()!, runtimeStatus())}</strong></div><div class="detail-field"><span>Created</span><strong>{formatDate(selected()!.createdAt)}</strong></div></div></details><details class="task-options-section"><summary>Task activity <span class="task-activity-count">{activities().filter((item) => item.taskId === selected()!.id).length}</span></summary><div class="task-options-activity"><For each={activities().filter((item) => item.taskId === selected()!.id)}>{(item) => <p class="detail-activity">{item.summary} <time>{formatDate(item.occurredAt)}</time></p>}</For></div></details></div></details></div><Show when={selected()!.startPending}><p class="workspace-alert" role="status">Start outcome is unknown. Inspect OpenCode before retrying; Foreman has blocked duplicate session creation.</p><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void recoverStartClaim()}>I confirmed no session exists · clear start lock</button></Show><Show when={selected()!.lastError}><p class="workspace-alert" role="status">{selected()!.lastError}</p></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "pending"}><p class="form-note">The initial prompt delivery state is unknown. Inspect this session in OpenCode before taking another action.</p></Show><Show when={selected()!.sessionID}><section class="task-conversation" aria-label="OpenCode conversation"><div class="conversation-heading"><h3>Conversation</h3><span>OpenCode {runtimeStatus().version ?? "version unavailable"} · {taskMessages().length} messages</span><button class="text-button jump-latest-button" type="button" onClick={() => jumpToLatestMessage()}>↓ Latest message</button></div><Show when={liveProgress()}><div class={`live-progress ${liveProgressActive() ? "live-progress-active" : "live-progress-idle"}`} role="status" aria-live="polite"><Show when={liveProgressActive()}><span class="live-progress-dot"/></Show><Show when={!liveProgressActive()}><span class="live-progress-check">✓</span></Show><span>{liveProgress()}</span></div></Show><Show when={executionEvents().length > 0}><details class="execution-timeline"><summary><span>Execution details</span><span class="execution-timeline-count">{executionEvents().length} events · {executionEvents().filter((item) => executionEventStatus(item, executionEvents()) === "running").length} active</span></summary><div class="execution-timeline-list"><For each={[...executionEvents()].reverse()}>{(item) => <div class="execution-timeline-item"><span class={`execution-status execution-status-${executionEventStatus(item, executionEvents())}`} aria-label={executionEventStatus(item, executionEvents())}/><div class="execution-timeline-copy"><strong>{executionEventLabel(item)}</strong><small>{executionEventDetail(item)}</small></div><time>{formatTime(item.occurredAt)}</time></div>}</For></div></details></Show><div class="conversation-scroll"><Show when={taskMessages().length === 0 && !liveMessage()}><p class="form-note">No conversation messages are available yet.</p></Show><For each={taskMessages()}>{(message) => <article class={`conversation-message conversation-${message.role}`}><header><span class="conversation-avatar">{message.role === "assistant" ? "O" : "Y"}</span><strong>{message.role === "assistant" ? "OpenCode" : "You"}</strong><Show when={message.role === "assistant"}><small class="conversation-model">{message.model ? `${message.model.providerID} / ${message.model.id}` : "Model metadata unavailable"}</small></Show><time>{formatDate(message.createdAt)}</time></header><MessageMarkdown source={message.text}/></article>}</For><Show when={liveMessage()}><article class="conversation-message conversation-assistant conversation-live"><header><span class="conversation-avatar">O</span><strong>OpenCode</strong><small class="conversation-model">Streaming response</small><span class="live-cursor"/></header><MessageMarkdown source={liveMessage()!.text}/></article></Show></div></section></Show><Show when={!selected()!.sessionID}><div class="detail-actions"><button class="button button-primary" disabled={runtimeStatus().status !== "connected" || selected()!.column !== "ready" || selected()!.startPending || runtimeBusy()} onClick={() => void startSelected()}>{runtimeBusy() ? "Starting…" : selected()!.startPending ? "Start outcome unknown" : "Start task"}</button><Show when={runtimeStatus().status !== "connected"}><button class="button button-quiet" onClick={() => props.onNavigate("/settings")}>Connect OpenCode</button></Show></div></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "failed"}><button class="button button-primary" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} onClick={() => void resendPrompt()}>Resend initial prompt</button></Show><Show when={selected()!.sessionID}><form class="follow-up-form" onSubmit={sendFollowUp}><div class="follow-up-composer"><textarea aria-label="Follow up in this session" required rows="1" maxlength="20000" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} value={followUpText()} onInput={(event) => setFollowUpText(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (followUpText().trim() && !runtimeBusy() && runtimeStatus().status === "connected") event.currentTarget.form?.requestSubmit() } }} placeholder="Message OpenCode... (Enter to send, Shift+Enter for newline)"/><span class="composer-hint">Enter to send | Shift+Enter for newline</span></div></form></Show></section></div></Show>
+    <Show when={selected() && !editing()}><div class="task-view" onClick={closeTaskOptionsOnOutsideClick} onTouchStart={handleTaskViewTouchStart} onTouchEnd={handleTaskViewTouchEnd} onTouchCancel={() => { pullRefreshStartY = undefined }}><section class="task-detail" role="region" aria-label="Task details"><div class="task-title-row"><div class="task-title-copy"><h2 id="detail-title">{selected()!.title}</h2></div><details class="task-options"><summary aria-label="Task options" title="Task options">...</summary><div class="task-options-menu"><button type="button" onClick={openEdit}>Edit task</button><button type="button" class="task-option-danger" disabled={!!selected()!.sessionID || !!selected()!.startPending} onClick={() => void deleteSelected()}>Delete task</button><button type="button" onClick={() => setSelected(undefined)}>Close task details</button><div class="task-options-divider"/><details class="task-options-section"><summary>Task information</summary><div class="task-metadata-content"><div class="detail-field"><span>Description</span><strong>{selected()!.description || "No description provided."}</strong></div><div class="detail-field"><span>Status</span><select aria-label="Task status" disabled={selected()!.column === "doing"} value={selected()!.column} onChange={(event) => void moveTask(selected()!, event.currentTarget.value as TaskColumn)}><option value="todo">Todo</option><option value="ready">Ready</option><option value="doing" disabled>Doing - runtime controlled</option><option value="done">Done</option></select></div><div class="detail-field"><span>Project directory</span><code>{selected()!.projectDirectory}</code></div><div class="detail-field"><span>Agent</span><strong>{selected()!.agent || "build"}</strong></div><div class="detail-field"><span>Model</span><strong>{selected()!.model ? selected()!.model!.providerID + " / " + selected()!.model!.id : "Not specified"}</strong></div><div class="detail-field"><span>OpenCode session</span><strong>{selected()!.sessionID || "Not started"}<Show when={selected()!.sessionID && runtimeStatus().sessionBaseUrl}><a class="session-open-link" href={runtimeStatus().sessionBaseUrl + "/" + encodeURIComponent(selected()!.sessionID!)} target="_blank" rel="noreferrer">Open in OpenCode</a></Show></strong></div><div class="detail-field"><span>Execution state</span><strong>{executionLabel(selected()!, runtimeStatus())}</strong></div><div class="detail-field"><span>Created</span><strong>{formatDate(selected()!.createdAt)}</strong></div></div></details><details class="task-options-section"><summary>Task activity <span class="task-activity-count">{activities().filter((item) => item.taskId === selected()!.id).length}</span></summary><div class="task-options-activity"><For each={activities().filter((item) => item.taskId === selected()!.id)}>{(item) => <p class="detail-activity">{item.summary} <time>{formatDate(item.occurredAt)}</time></p>}</For></div></details></div></details></div><Show when={selected()!.startPending}><p class="workspace-alert" role="status">Start outcome is unknown. Inspect OpenCode before retrying; Foreman has blocked duplicate session creation.</p><button class="button button-quiet" disabled={runtimeBusy()} onClick={() => void recoverStartClaim()}>I confirmed no session exists · clear start lock</button></Show><Show when={selected()!.lastError}><p class="workspace-alert" role="status">{selected()!.lastError}</p></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "pending"}><p class="form-note">The initial prompt delivery state is unknown. Inspect this session in OpenCode before taking another action.</p></Show><Show when={selected()!.sessionID}><section class="task-conversation" aria-label="OpenCode conversation"><div class="conversation-heading"><h3>Conversation</h3><span>OpenCode {runtimeStatus().version ?? "version unavailable"} · {conversationMessages().length} messages · {conversationPersistenceLabel()}</span><button class="text-button jump-latest-button" type="button" onClick={() => jumpToLatestMessage()}>↓ Latest message</button></div><Show when={liveProgress()}><div class={`live-progress ${liveProgressActive() ? "live-progress-active" : "live-progress-idle"}`} role="status" aria-live="polite"><Show when={liveProgressActive()}><span class="live-progress-dot"/></Show><Show when={!liveProgressActive()}><span class="live-progress-check">✓</span></Show><span>{liveProgress()}</span></div></Show><div class="conversation-scroll"><Show when={conversationMessages().length === 0}><p class="form-note">No conversation messages are available yet.</p></Show><For each={conversationMessages()}>{(message) => <article class={`conversation-message conversation-${message.role}`}><header><span class="conversation-avatar">{message.role === "assistant" ? "O" : "Y"}</span><strong>{message.role === "assistant" ? "OpenCode" : "You"}</strong><Show when={message.role === "assistant"}><small class="conversation-model">{message.model ? `${message.model.providerID} / ${message.model.id}` : "Model metadata unavailable"}</small></Show><time>{formatDate(message.createdAt)}</time></header><MessageParts message={message}/></article>}</For></div></section></Show><Show when={!selected()!.sessionID}><div class="detail-actions"><button class="button button-primary" disabled={runtimeStatus().status !== "connected" || selected()!.column !== "ready" || selected()!.startPending || runtimeBusy()} onClick={() => void startSelected()}>{runtimeBusy() ? "Starting…" : selected()!.startPending ? "Start outcome unknown" : "Start task"}</button><Show when={runtimeStatus().status !== "connected"}><button class="button button-quiet" onClick={() => props.onNavigate("/settings")}>Connect OpenCode</button></Show></div></Show><Show when={selected()!.sessionID && selected()!.initialPromptState === "failed"}><button class="button button-primary" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} onClick={() => void resendPrompt()}>Resend initial prompt</button></Show><Show when={selected()!.sessionID}><form class="follow-up-form" onSubmit={sendFollowUp}><div class="follow-up-composer"><textarea aria-label="Follow up in this session" required rows="1" maxlength="20000" disabled={runtimeBusy() || runtimeStatus().status !== "connected"} value={followUpText()} onInput={(event) => setFollowUpText(event.currentTarget.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (followUpText().trim() && !runtimeBusy() && runtimeStatus().status === "connected") event.currentTarget.form?.requestSubmit() } }} placeholder="Message OpenCode... (Enter to send, Shift+Enter for newline)"/><span class="composer-hint">Enter to send | Shift+Enter for newline</span></div></form></Show></section></div></Show>
 
     <Show when={showCreate() || editing()}><div class="detail-backdrop" role="presentation" onClick={() => { setShowCreate(false); setEditing(false) }}><section class="task-form-dialog" role="dialog" aria-modal="true" aria-labelledby="task-form-title" onClick={(event) => event.stopPropagation()}><div class="detail-head"><div><span class="eyebrow">WORK ITEM</span><h2 id="task-form-title">{editing() ? "Edit task" : "Create task"}</h2></div><button class="icon-button" aria-label="Close task form" onClick={() => { setShowCreate(false); setEditing(false) }}>×</button></div><form onSubmit={saveTask}><label>Task title<input required maxlength="200" autofocus value={formTitle()} onInput={(event) => setFormTitle(event.currentTarget.value)} placeholder="What needs to be done?"/></label><label>Description<textarea rows="4" value={formDescription()} onInput={(event) => setFormDescription(event.currentTarget.value)} placeholder="Describe the intent and expected outcome…"/></label><label>Project folder<input required value={formProject()} onInput={(event) => setFormProject(event.currentTarget.value)} list="project-directories" placeholder="C:\\work\\project"/><datalist id="project-directories"><For each={projects()}>{(project) => <option value={project.directory}>{project.name}</option>}</For></datalist></label><label>Project name<input value={formProjectName()} onInput={(event) => setFormProjectName(event.currentTarget.value)} placeholder="Optional display name"/></label><label>Agent<input value={formAgent()} onInput={(event) => setFormAgent(event.currentTarget.value)} placeholder="build"/></label><div class="form-two-columns"><label>Model provider ID<input value={formProvider()} onInput={(event) => setFormProvider(event.currentTarget.value)} placeholder="Optional provider"/></label><label>Model ID<input value={formModel()} onInput={(event) => setFormModel(event.currentTarget.value)} placeholder="Optional model"/></label></div><p class="form-note">Tasks are saved locally. Moving a task to Ready does not start an OpenCode session.</p><div class="detail-actions"><button class="button button-primary" type="submit" disabled={saving()}>{saving() ? "Saving…" : editing() ? "Save changes" : "Create task"}</button><button class="button button-quiet" type="button" onClick={() => { setShowCreate(false); setEditing(false) }}>Cancel</button></div></form></section></div></Show>
   </>

@@ -1,7 +1,7 @@
 import { OpenCode } from "@opencode/client"
 import type { OpenCodeClient } from "@opencode/client"
 import type {
-  OpenCodeGateway, RuntimeCapabilities, RuntimeEvent, RuntimeMessage, RuntimePermission, RuntimeProject, RuntimeQuestion, RuntimeSession,
+  OpenCodeGateway, RuntimeCapabilities, RuntimeEvent, RuntimeMessage, RuntimeMessagePart, RuntimePermission, RuntimeProject, RuntimeQuestion, RuntimeSession,
 } from "../../application/ports/opencode-gateway"
 
 export type OpenCodeCredentials = { username?: string; password?: string }
@@ -77,17 +77,37 @@ export class OpenCodeGatewayAdapter implements OpenCodeGateway {
   }
 
   async readSessionMessages(sessionId: string): Promise<RuntimeMessage[]> {
+    // Use OpenCode's session context endpoint: it returns the canonical ordered
+    // conversation (including tool parts) in one response and is also what the
+    // existing runtime path used before the richer message projection.
     const messages = await this.client.session.context({ sessionID: sessionId })
     return messages.flatMap((message): RuntimeMessage[] => {
       if (message.type === "user") return [{ id: message.id, role: "user", text: message.text, createdAt: message.time.created }]
-      if (message.type === "assistant") {
-        const text = message.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim()
-        return text ? [{
-          id: message.id, role: "assistant", text, createdAt: message.time.created,
-          model: { providerID: message.model.providerID, id: message.model.id },
-        }] : []
-      }
-      return []
+      if (message.type !== "assistant") return []
+      // Reasoning parts are intentionally excluded. Execution parts are operational
+      // telemetry (tool input/result/status), not model chain-of-thought.
+      const parts: RuntimeMessagePart[] = message.content.flatMap((part): RuntimeMessagePart[] => {
+        if (part.type === "text") return [{ type: "text" as const, text: part.text.slice(0, 40_000) }]
+        if (part.type !== "tool") return []
+        const state = part.state
+        const input = state.status === "streaming"
+          ? parseToolInput(state.input)
+          : sanitizeRecord(state.input)
+        const content = "content" in state ? state.content : undefined
+        const output = content?.map((item) => item.type === "text" ? safeText(item.text, 8_000) : `[File: ${item.name ?? item.uri} · ${item.mime}]`).join("\n").slice(0, 40_000)
+        const error = "error" in state ? safeText(state.error.message, 4_000) : undefined
+        const metadata = "metadata" in state ? sanitizeRecord(state.metadata) : undefined
+        return [{
+          type: "tool" as const, id: part.id, name: part.name, status: state.status,
+          input, ...(output ? { output } : {}), ...(error ? { error } : {}), ...(metadata && Object.keys(metadata).length ? { metadata } : {}),
+          startedAt: part.time.ran ?? part.time.created, ...(part.time.completed ? { finishedAt: part.time.completed } : {}),
+        }]
+      })
+      const text = parts.filter((part) => part.type === "text").map((part) => part.text).join("\n").trim()
+      return [{
+        id: message.id, role: "assistant", text, parts, createdAt: message.time.created, ...(message.finish ? { finish: message.finish } : {}),
+        model: { providerID: message.model.providerID, id: message.model.id },
+      }]
     })
   }
 
@@ -153,12 +173,35 @@ function safeError(error: unknown): string {
   return error instanceof Error ? error.message.replace(/(authorization|password|token)\s*[:=]\s*\S+/gi, "$1=[redacted]").slice(0, 240) : "OpenCode connection failed"
 }
 
+const sensitiveKey = /(authorization|password|passwd|secret|token|api[_-]?key|cookie|private[_-]?key|credential|env)/i
+function safeText(value: string, limit = 8_000): string {
+  return value.replace(/(bearer\s+)[a-z0-9._~+/-]+=*/gi, "$1[redacted]")
+    .replace(/((?:password|passwd|secret|token|api[_-]?key|authorization)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]")
+    .slice(0, limit)
+}
+function sanitizeRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const result: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 80)) {
+    if (sensitiveKey.test(key)) { result[key] = "[redacted]"; continue }
+    if (typeof item === "string") result[key] = safeText(item)
+    else if (typeof item === "number" || typeof item === "boolean" || item === null) result[key] = item
+    else if (Array.isArray(item)) result[key] = item.slice(0, 50).map((entry) => typeof entry === "string" ? safeText(entry, 2_000) : entry && typeof entry === "object" ? sanitizeRecord(entry) ?? "[omitted]" : entry)
+    else if (typeof item === "object") result[key] = sanitizeRecord(item) ?? "[omitted]"
+  }
+  return result
+}
+function parseToolInput(value: string): Record<string, unknown> | undefined {
+  try { return sanitizeRecord(JSON.parse(value)) } catch { return { raw: safeText(value) } }
+}
+
 const safeEventTypes = new Set([
   "server.connected", "project.updated", "session.created", "session.deleted", "session.renamed",
   "session.metadata.updated", "session.execution.started", "session.execution.succeeded",
   "session.execution.failed", "session.execution.interrupted", "session.idle", "session.status",
   "session.step.started", "session.step.first-token", "session.step.ended", "session.step.failed",
   "session.text.delta", "session.tool.input.started", "session.tool.success", "session.tool.failed",
+  "session.tool.progress", "session.message.content.updated",
   "session.retry.scheduled",
   "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
 ])

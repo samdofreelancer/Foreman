@@ -12,7 +12,11 @@ function fakeClient() {
       get: vi.fn().mockResolvedValue({ id: "ses-1", title: "Build", location: { directory: "C:\\work\\demo" }, time: { idle: 1 } }),
       context: vi.fn().mockResolvedValue([
         { id: "msg-user", type: "user", text: "Run the migrations", time: { created: 10 } },
-        { id: "msg-assistant", type: "assistant", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, content: [{ type: "text", text: "Migrations passed." }, { type: "tool", name: "test", id: "tool-1", state: { status: "completed", input: {}, content: [] }, time: { created: 11 } }], time: { created: 11 } },
+        { id: "msg-assistant", type: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, content: [
+          { type: "reasoning", text: "private model reasoning" },
+          { type: "text", text: "Migrations passed." },
+          { type: "tool", name: "test", id: "tool-1", state: { status: "completed", input: { command: "npm test", password: "never-show" }, content: [{ type: "text", text: "42 tests passed" }] }, time: { created: 11, ran: 12, completed: 13 } },
+        ], time: { created: 11 } },
       ]),
       form: {
         list: vi.fn().mockResolvedValue([{ id: "form-1", sessionID: "ses-1", title: "Choose", fields: [{ key: "approval", title: "Approve", type: "string" }] }]),
@@ -20,6 +24,14 @@ function fakeClient() {
         reply: vi.fn().mockResolvedValue(undefined),
       },
     },
+    message: { list: vi.fn().mockResolvedValue({ data: [
+      { id: "msg-user", type: "user", text: "Run the migrations", time: { created: 10 } },
+      { id: "msg-assistant", type: "assistant", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, content: [
+        { type: "reasoning", text: "private model reasoning" },
+        { type: "text", text: "Migrations passed." },
+        { type: "tool", name: "test", id: "tool-1", state: { status: "completed", input: { command: "npm test", password: "never-show" }, content: [{ type: "text", text: "42 tests passed" }] }, time: { created: 11, ran: 12, completed: 13 } },
+      ], time: { created: 11 } },
+    ], cursor: {} }) },
     permission: {
       list: vi.fn().mockResolvedValue([{ id: "perm-1", sessionID: "ses-1", action: "write", resources: [] }]),
       reply: vi.fn().mockResolvedValue(undefined),
@@ -58,14 +70,19 @@ describe("OpenCodeGatewayAdapter", () => {
     expect(await gateway.readSession("ses-1")).toMatchObject({ id: "ses-1" })
   })
 
-  it("reads user and assistant text from the supported OpenCode session context API", async () => {
+  it("reads ordered assistant text and tool execution parts while excluding reasoning and redacting secrets", async () => {
     const client = fakeClient()
     const gateway = new OpenCodeGatewayAdapter(client as never)
     expect(await gateway.readSessionMessages("ses-1")).toEqual([
       { id: "msg-user", role: "user", text: "Run the migrations", createdAt: 10 },
-      { id: "msg-assistant", role: "assistant", text: "Migrations passed.", createdAt: 11, model: { providerID: "anthropic", id: "claude-sonnet-4-5" } },
+      { id: "msg-assistant", role: "assistant", text: "Migrations passed.", finish: "stop", createdAt: 11, model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, parts: [
+        { type: "text", text: "Migrations passed." },
+        { type: "tool", id: "tool-1", name: "test", status: "completed", input: { command: "npm test", password: "[redacted]" }, output: "42 tests passed", startedAt: 12, finishedAt: 13 },
+      ] },
     ])
     expect(client.session.context).toHaveBeenCalledWith({ sessionID: "ses-1" })
+    expect(JSON.stringify(await gateway.readSessionMessages("ses-1"))).not.toContain("private model reasoning")
+    expect(JSON.stringify(await gateway.readSessionMessages("ses-1"))).not.toContain("never-show")
   })
 
   it("treats a typed SessionNotFoundError as a missing session, not a transport failure", async () => {

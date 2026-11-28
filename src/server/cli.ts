@@ -44,7 +44,7 @@ export async function startForemanCli(options: ForemanCliOptions = {}): Promise<
       gateway: () => runtimeController?.activeGateway,
     })
     : undefined
-  if (bootstrap.tasks && execution) runtimeController = new ForemanRuntimeController(bootstrap.tasks, execution, { settings: bootstrap.runtimeSettings, executionEvents: bootstrap.executionEvents })
+  if (bootstrap.tasks && execution) runtimeController = new ForemanRuntimeController(bootstrap.tasks, execution, { settings: bootstrap.runtimeSettings, executionEvents: bootstrap.executionEvents, conversations: bootstrap.conversations })
   await runtimeController?.restore()
   let runtime: ForemanLoopbackServers
   try {
@@ -53,7 +53,7 @@ export async function startForemanCli(options: ForemanCliOptions = {}): Promise<
       port,
       logger: options.logger,
       repositories: bootstrap.tasks && bootstrap.projects && bootstrap.activities
-        ? { tasks: bootstrap.tasks, projects: bootstrap.projects, activities: bootstrap.activities, executionEvents: bootstrap.executionEvents, transaction: bootstrap.transaction }
+        ? { tasks: bootstrap.tasks, projects: bootstrap.projects, activities: bootstrap.activities, executionEvents: bootstrap.executionEvents, conversations: bootstrap.conversations, transaction: bootstrap.transaction }
         : undefined,
       execution,
       runtime: runtimeController,

@@ -1,6 +1,6 @@
 # Foreman Constitution
 
-**Version**: 2.0.0 | **Ratified**: 2026-11-26 | **Last amended**: 2026-11-26
+**Version**: 2.1.0 | **Ratified**: 2026-11-26 | **Last amended**: 2026-11-28
 
 These rules are non-negotiable for every phase of Foreman. A plan that violates one is
 rejected before implementation, and a task that does so is not merged.
@@ -33,10 +33,13 @@ Foreman interacts with OpenCode only through supported client, server API, and e
 interfaces. Direct SQL against `opencode.db`, filesystem edits to it, or any out-of-band
 mutation of OpenCode-owned state are forbidden.
 
-Foreman owns its own SQLite database for tasks, projects, configuration metadata, and
-activity records. OpenCode remains authoritative for session transcripts and runtime
-execution state. These stores MUST NOT be conflated or accessed through undocumented
-storage internals.
+Foreman owns its own SQLite database for tasks, projects, configuration metadata,
+activity records, and a normalized, durable copy of user-visible session conversation
+content. OpenCode remains authoritative for current runtime execution state and is the
+upstream source for session transcript reconciliation. These stores MUST NOT be conflated
+or accessed through undocumented storage internals. Foreman MUST interact with OpenCode
+only through supported interfaces; direct access to OpenCode's internal database remains
+forbidden.
 
 ## Article III — One task, one session
 
@@ -74,10 +77,14 @@ NOT be misrepresented as a stopped or completed execution.
 ## Article VI — Respect data ownership and authority
 
 Foreman is authoritative for task intent, project metadata, user-managed task state,
-application configuration, and its own activity history. OpenCode is authoritative for
-session transcripts and live execution state. Foreman may persist a session reference
-and derived snapshots needed for display/recovery, but MUST reconcile runtime state with
-OpenCode and MUST identify stale or unavailable observations as such.
+application configuration, activity history, and its own normalized, persisted
+conversation read model. OpenCode is authoritative for live execution state and remains
+the upstream transcript source used to reconcile Foreman's persisted conversation copy.
+The Foreman conversation read model MUST be sufficient to render committed conversation
+history without OpenCode being available. Foreman MUST reconcile detectable transcript
+gaps with OpenCode through supported interfaces and MUST identify stale, incomplete, or
+unavailable observations as such; reconciliation MUST NOT blindly overwrite newer
+persisted/live content with an older or partial snapshot.
 
 When Foreman and OpenCode disagree about a session's actual runtime state, OpenCode's
 current supported runtime state wins. This does not override Foreman's ownership of task
@@ -107,7 +114,12 @@ spread through the domain, application use cases, or UI.
 SQLite is the source of truth for Foreman-owned persistent data in the initial release.
 Database schema changes MUST be versioned and migrated safely. User-initiated backup and
 restore MUST be supported, and backup MUST remain possible while OpenCode is offline.
-Backups MUST exclude OpenCode credentials, provider secrets, and session transcripts.
+Backups MUST include Foreman-owned normalized conversation history and its supported
+tool interaction details so a restore can reconstruct the persisted Foreman experience.
+Backups MUST exclude OpenCode credentials, provider secrets, and secrets redacted from
+conversation content. Foreman MUST apply documented secret-redaction and payload-size
+limits before persisting sensitive-capable tool input/output; it MUST NOT persist hidden
+model reasoning.
 The application MUST NOT depend on the former plugin's store or migrate its records.
 
 ## Article X — Secure local boundary

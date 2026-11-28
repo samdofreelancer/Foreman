@@ -7,6 +7,7 @@ import { SqliteTaskRepository } from "../src/adapters/persistence/sqlite/task-re
 import { SqliteProjectRepository } from "../src/adapters/persistence/sqlite/project-repository"
 import { SqliteActivityRepository } from "../src/adapters/persistence/sqlite/activity-repository"
 import { SqliteExecutionEventRepository } from "../src/adapters/persistence/sqlite/execution-event-repository"
+import { SqliteConversationRepository } from "../src/adapters/persistence/sqlite/conversation-repository"
 import { ForemanBackupManager } from "../src/adapters/persistence/sqlite/backup-manager"
 import { startForemanServer, type ForemanServer } from "../src/server/server"
 
@@ -25,12 +26,14 @@ async function workspace(options: { execution?: unknown; runtime?: unknown; back
   const database = new SqliteDatabase(join(directory, "foreman.sqlite"))
   databases.push(database)
   const tasks = new SqliteTaskRepository(database)
+  const conversations = new SqliteConversationRepository(database)
   const backup = options.backup ? new ForemanBackupManager(database) : undefined
   const server = await startForemanServer({ port: 0, logger: false, repositories: {
     tasks,
     projects: new SqliteProjectRepository(database),
     activities: new SqliteActivityRepository(database),
     executionEvents: new SqliteExecutionEventRepository(database),
+    conversations,
   }, execution: options.execution as never, runtime: options.runtime as never, backup })
   servers.push(server)
   const session = await fetch(`${server.url}/api/session`)
@@ -47,7 +50,7 @@ async function workspace(options: { execution?: unknown; runtime?: unknown; back
   const upload = (path: string, archive: Buffer) => fetch(`${server.url}${path}`, {
     method: "POST", headers: { origin: server.url, cookie, "x-csrf-token": csrfToken, "content-type": "application/vnd.foreman.backup" }, body: new Uint8Array(archive),
   })
-  return { request, upload, tasks, database }
+  return { request, upload, tasks, conversations, database }
 }
 
 describe("standalone workspace API", () => {
@@ -132,21 +135,25 @@ describe("standalone workspace API", () => {
     expect(runtime.disconnect).toHaveBeenCalledTimes(1)
   })
 
-  it("returns the linked OpenCode conversation in task detail without reading OpenCode internal storage", async () => {
+  it("reads Foreman conversation history when OpenCode is disconnected", async () => {
     const gateway = {
       readSessionMessages: vi.fn(async (sessionId: string) => [
         { id: "msg-user", role: "user", text: "Verify SQLite migrations", createdAt: 100 },
         { id: "msg-assistant", role: "assistant", text: "All migration checks passed.", createdAt: 200 },
       ]),
     }
-    const runtime = { status: { status: "connected" }, get activeGateway() { return gateway }, close: vi.fn(async () => undefined) }
-    const { request, tasks, database } = await workspace({ runtime })
+    const runtime = { status: { status: "disconnected" }, get activeGateway() { return undefined }, close: vi.fn(async () => undefined) }
+    const { request, tasks, conversations, database } = await workspace({ runtime })
     const created = await request("/api/tasks", "POST", { title: "Verify SQLite migrations", projectDirectory: "/work/foreman" })
     const { task } = await created.json() as { task: { id: string } }
     const now = Date.now()
     tasks.update({ ...tasks.getById(task.id)!, column: "ready", updatedAt: now })
     expect(tasks.claimStart(task.id, "claim-message-history", now + 1)).toBe(true)
     expect(tasks.claimSession(task.id, "ses-message-history", now + 2, "claim-message-history")).toBe(true)
+    conversations.saveSnapshot(task.id, "ses-message-history", [
+      { id: "msg-user", role: "user", text: "Verify SQLite migrations", createdAt: 100 },
+      { id: "msg-assistant", role: "assistant", text: "All migration checks passed.", createdAt: 200 },
+    ], now + 3)
 
     const detail = await request(`/api/tasks/${task.id}`)
     expect(await detail.json()).toMatchObject({ messages: [
@@ -158,7 +165,7 @@ describe("standalone workspace API", () => {
     expect(await (await request(`/api/tasks/${task.id}`)).json()).toMatchObject({ executionEvents: [
       { id: "event-api", taskId: task.id, sessionId: "ses-message-history", toolName: "read", detail: "filePath: src/index.ts", occurredAt: 250 },
     ] })
-    expect(gateway.readSessionMessages).toHaveBeenCalledWith("ses-message-history")
+    expect(gateway.readSessionMessages).not.toHaveBeenCalled()
   })
 
   it("streams only the linked OpenCode session progress to the task event stream", async () => {

@@ -5,6 +5,8 @@ import { SqliteDatabase } from "../adapters/persistence/sqlite/database"
 import { SqliteTaskRepository } from "../adapters/persistence/sqlite/task-repository"
 import { SqliteProjectRepository } from "../adapters/persistence/sqlite/project-repository"
 import { SqliteActivityRepository } from "../adapters/persistence/sqlite/activity-repository"
+import { SqliteExecutionEventRepository } from "../adapters/persistence/sqlite/execution-event-repository"
+import { SqliteConversationRepository } from "../adapters/persistence/sqlite/conversation-repository"
 import { SqliteRuntimeSettingsRepository } from "../adapters/persistence/sqlite/runtime-settings-repository"
 import { ForemanBackupManager } from "../adapters/persistence/sqlite/backup-manager"
 
@@ -13,6 +15,8 @@ export type ForemanBootstrap = {
   tasks?: SqliteTaskRepository
   projects?: SqliteProjectRepository
   activities?: SqliteActivityRepository
+  executionEvents?: SqliteExecutionEventRepository
+  conversations?: SqliteConversationRepository
   runtimeSettings?: SqliteRuntimeSettingsRepository
   backup?: ForemanBackupManager
   transaction<T>(operation: () => T): T
@@ -51,6 +55,8 @@ export function initializeForeman(options: { dataDirectory?: string } = {}): For
     tasks: database ? new SqliteTaskRepository(database) : undefined,
     projects: database ? new SqliteProjectRepository(database) : undefined,
     activities: database ? new SqliteActivityRepository(database) : undefined,
+    executionEvents: database ? new SqliteExecutionEventRepository(database) : undefined,
+    conversations: database ? new SqliteConversationRepository(database) : undefined,
     runtimeSettings: database ? new SqliteRuntimeSettingsRepository(database) : undefined,
     backup,
     transaction: <T>(operation: () => T) => {

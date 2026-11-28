@@ -7,7 +7,7 @@ test("launches independently and renders the Board without OpenCode", async ({ p
   await expect(page.getByText("OpenCode disconnected").first()).toBeVisible()
   await expect(page.getByText("Local app running")).toBeVisible()
   const health = await page.request.get("/api/health")
-  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 4 }, runtime: { status: "disconnected" } })
+  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 5 }, runtime: { status: "disconnected" } })
   await expect(page.getByText("Plan and track work by task, not by chat session.")).toBeVisible()
 })
 
@@ -164,12 +164,22 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await page.route("**/api/tasks/*", async (route) => {
     if (route.request().method() !== "GET") return route.continue()
     const response = await route.fetch()
-    const payload = await response.json() as { task: Record<string, unknown>; activity: unknown[]; messages?: unknown[]; executionEvents?: unknown[] }
+    const payload = await response.json() as { task: Record<string, unknown>; activity: unknown[]; messages?: unknown[]; executionEvents?: unknown[]; persistence?: unknown }
     if (payload.task.id === startedTaskId) {
       payload.task = { ...payload.task, column: "doing", sessionID: "ses-e2e", initialPromptState: "sent", startedAt: Date.now() }
+      payload.persistence = { status: "persisted", lastCommittedSequence: 1, updatedAt: Date.now() }
       payload.messages = [
         { id: "msg-user-e2e", role: "user", text: "Run the task", createdAt: Date.now() - 1000 },
-        { id: "msg-assistant-e2e", role: "assistant", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```", createdAt: Date.now() },
+        { id: "msg-assistant-tool-read", role: "assistant", finish: "tool-calls", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Inspecting the source tree…", parts: [
+          { type: "tool", id: "tool-read-1", name: "read", status: "completed", input: { filePath: "src/server.ts" }, output: "export async function startServer() {\\n  return app.listen()\\n}", startedAt: Date.now() - 1800, finishedAt: Date.now() - 1200 },
+        ], createdAt: Date.now() - 1500 },
+        { id: "msg-assistant-tool-bash", role: "assistant", finish: "tool-calls", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Running the tests…", parts: [
+          { type: "tool", id: "tool-bash-1", name: "bash", status: "completed", input: { command: "npm test" }, output: "42 tests passed", startedAt: Date.now() - 1100, finishedAt: Date.now() - 500 },
+        ], createdAt: Date.now() - 400 },
+        { id: "msg-assistant-final", role: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```", parts: [
+          { type: "text", text: "## Migration verification\n\n**All 22 tests pass.** Rollback behavior is covered.\n\n### Remaining gaps\n\n- Corrupt database startup\n- Restore rollback after activation failure\n\n```bash\nnpm test\n```" },
+        ], createdAt: Date.now() },
+        { id: "msg-live-e2e", role: "assistant", finish: "stop", model: { providerID: "anthropic", id: "claude-sonnet-4-5" }, text: "Streaming output", parts: [{ type: "text", text: "Streaming output" }], createdAt: Date.now() },
         ...(followUpPayload?.text ? [{ id: "msg-follow-up-e2e", role: "user", text: followUpPayload.text, createdAt: Date.now() }] : []),
       ]
       payload.executionEvents = [
@@ -208,6 +218,12 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   await expect(page.locator(".task-title-row .task-project")).toHaveCount(0)
   await expect(page.getByText("TASK DETAILS", { exact: true })).toHaveCount(0)
   await expect(page.locator(".detail-description")).toHaveCount(0)
+  await expect(page.locator(".conversation-assistant")).toHaveCount(1)
+  await expect(page.locator(".execution-group")).toHaveCount(1)
+  await expect(page.locator(".execution-group > summary")).toContainText("2 operations")
+  await expect(page.locator(".conversation-assistant")).toContainText("All 22 tests pass.")
+  await expect(page.locator(".conversation-assistant")).not.toContainText("Inspecting the source tree")
+  await expect(page.locator(".conversation-assistant")).not.toContainText("Running the tests")
   await page.locator(".task-options").getByLabel("Task options").click()
   await page.locator(".task-options").getByRole("button", { name: "Close task details" }).click()
   await page.reload()
@@ -268,26 +284,38 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   expect(await detailPanel.evaluate((element) => element.scrollTop)).toBe(drawerScrollBeforeConversationJump)
   await expect(latestConversationMessage).toBeVisible()
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  // The 3-second transcript poll must not replace the longer SSE response with a stale partial snapshot.
+  await page.waitForTimeout(3_500)
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("All 22 tests pass.")
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("Streaming output from OpenCode")
+  await expect(page.locator(".conversation-heading")).toContainText("Pending save to Foreman")
+  const executionGroup = page.locator(".execution-group")
+  await executionGroup.locator(":scope > summary").click()
+  await expect(executionGroup).toHaveJSProperty("open", true)
+  const firstTool = page.locator(".tool-execution").first()
+  await firstTool.locator(":scope > summary").click()
+  await expect(firstTool).toHaveJSProperty("open", true)
+  // A transcript refresh must not reset user-controlled disclosure state.
+  await page.waitForTimeout(3_500)
+  await expect(executionGroup).toHaveJSProperty("open", true)
+  await expect(firstTool).toHaveJSProperty("open", true)
   await expect(page.getByRole("heading", { name: "Migration verification" })).toBeVisible()
   await expect(page.locator('.conversation-message:not(.conversation-live) .conversation-model')).toContainText('anthropic / claude-sonnet-4-5')
   await expect(page.getByRole("region", { name: "OpenCode conversation" })).toContainText("OpenCode 2.4.2")
   await expect(page.getByRole("heading", { name: "Remaining gaps" })).toBeVisible()
   await expect(page.getByRole("list")).toContainText("Corrupt database startup")
   await expect(page.locator(".message-code")).toContainText("npm test")
-  const executionTimeline = page.locator(".execution-timeline")
-  await expect(executionTimeline).toBeVisible()
-  await expect(executionTimeline.locator("summary")).toContainText("3 events")
-  await expect(executionTimeline.locator(".execution-timeline-list")).toBeHidden()
-  await executionTimeline.locator("summary").click()
-  await expect(executionTimeline).toContainText("Read file")
-  await expect(executionTimeline).toContainText("src/server.ts")
-  await expect(executionTimeline.locator(".execution-timeline-item time").first()).toHaveText(/\d{2}:\d{2}:\d{2}/)
+  const toolExecution = page.locator(".tool-execution")
+  await expect(toolExecution).toHaveCount(2)
+  await expect(toolExecution.nth(0)).toContainText("Read file")
+  await expect(toolExecution.nth(0)).toContainText("src/server.ts")
+  await expect(toolExecution.nth(0)).toContainText("export async function startServer")
+  await expect(toolExecution.nth(1)).toContainText("Terminal")
+  await expect(toolExecution.nth(1)).toContainText("42 tests passed")
   await page.reload()
   await page.getByRole("button", { name: new RegExp(title) }).click()
-  await expect(page.locator(".execution-timeline")).toContainText("Read file")
-  await expect(page.locator(".execution-timeline")).toContainText("src/server.ts")
+  await expect(page.locator(".tool-execution")).toHaveCount(2)
+  await expect(page.locator(".tool-execution").first()).toContainText("src/server.ts")
   await taskOptions.getByLabel("Task options").click()
   await metadata.locator("summary").click()
   await expect(page.getByRole("link", { name: "Open in OpenCode" })).toHaveAttribute("href", "http://127.0.0.1:4096/server/aHR0cDovLzEyNy4wLjAuMTo0MDk2/session/ses-e2e")
@@ -311,9 +339,9 @@ test("opens task details as a full-workspace chat and sends follow-up to its lin
   failFollowUp = true
   await composer.fill("This request should fail")
   await composer.press("Enter")
-  await expect(page.locator(".live-progress")).toContainText("Đang gửi yêu cầu tới OpenCode…")
+  await expect(page.locator(".live-progress")).toContainText("Sending request to OpenCode")
   releaseFollowUp()
-  await expect(page.getByRole("region", { name: "OpenCode conversation" }).getByRole("status")).toContainText("Không thể gửi yêu cầu: OpenCode runtime unavailable")
+  await expect(page.getByRole("region", { name: "OpenCode conversation" }).getByRole("status")).toContainText("Could not send request: OpenCode runtime unavailable")
   await expect(composer).toBeEnabled()
   await page.locator(".task-options").getByLabel("Task options").click()
   await page.locator(".task-options").getByRole("button", { name: "Close task details" }).click()
@@ -436,7 +464,7 @@ test("shows independent Foreman, SQLite and OpenCode health on Settings", async 
   }) }))
   await page.route("**/api/health", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     status: "ok", server: { status: "ready", uptimeSeconds: 120, nodeVersion: "v22.23.5" },
-    database: { status: "ready", schemaVersion: 4 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
+    database: { status: "ready", schemaVersion: 5 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
   }) }))
   await page.goto("/settings")
   await expect(page.getByRole("heading", { name: "Application health" })).toBeVisible()
@@ -454,7 +482,7 @@ test("downloads a backup and requires a verified preview plus confirmation befor
   await page.route("**/api/backup/preview", async (route) => {
     expect(route.request().headers()["content-type"]).toContain("application/vnd.foreman.backup")
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ preview: {
-      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 4, databaseBytes: 4096 },
+      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 5, databaseBytes: 4096 },
       counts: { tasks: 12, projects: 3, activities: 48 }, expiresInSeconds: 600,
     } }) })
   })

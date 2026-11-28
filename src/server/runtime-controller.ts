@@ -6,6 +6,8 @@ import { createDefaultSecretStore } from "../adapters/opencode/secret-store"
 import { RuntimeConnection } from "../adapters/opencode/runtime-connection"
 import type { SecretStore } from "../application/ports/secret-store"
 import { randomUUID } from "node:crypto"
+import type { ConversationRepository } from "../application/ports/repositories"
+import { ConversationPersistenceService } from "../application/conversation-persistence"
 
 export type RuntimeConnectInput =
   | { mode: "managed"; executable?: string }
@@ -29,16 +31,22 @@ export class ForemanRuntimeController {
   private supervisor?: ConnectionSupervisor
   private readonly eventListeners = new Set<(event: RuntimeEvent) => void>()
   private readonly executionEvents?: ExecutionEventRepository
+  private readonly conversationPersistence?: ConversationPersistenceService
 
   constructor(private readonly tasks: TaskRepository, private readonly execution: TaskExecutionService, options: {
     connection?: RuntimeConnection
     secrets?: SecretStore & { readonly storageMode?: string }
     settings?: RuntimeSettingsRepository
     executionEvents?: ExecutionEventRepository
+    conversations?: ConversationRepository
   } = {}) {
     this.secrets = options.secrets ?? createDefaultSecretStore()
     this.settingsRepository = options.settings
     this.executionEvents = options.executionEvents
+    if (options.conversations) {
+      options.conversations.markAllDegraded(Date.now())
+      this.conversationPersistence = new ConversationPersistenceService(tasks, options.conversations, () => this.gateway)
+    }
     this.connection = options.connection ?? new RuntimeConnection(this.secrets)
   }
   private readonly settingsRepository?: RuntimeSettingsRepository
@@ -50,6 +58,10 @@ export class ForemanRuntimeController {
   subscribeEvents(listener: (event: RuntimeEvent) => void): () => void {
     this.eventListeners.add(listener)
     return () => this.eventListeners.delete(listener)
+  }
+
+  isConversationPersistenceDegraded(taskId: string): boolean {
+    return this.conversationPersistence?.isDegraded(taskId) ?? false
   }
 
   get status(): RuntimeStatus {
@@ -90,8 +102,12 @@ export class ForemanRuntimeController {
       linkedSessionIds: () => this.tasks.list().flatMap((task) => task.sessionID ? [task.sessionID] : []),
       reconcile: (sessionId, session) => this.execution.reconcileSession(sessionId, session),
       onEvent: async (event) => {
-        persistRuntimeExecutionEvent(this.tasks, this.executionEvents, event)
+        // Publish the live SSE branch first. Audit and conversation persistence are
+        // independent follow-up work and must never sit in front of UI delivery.
         for (const listener of this.eventListeners) listener(event)
+        setImmediate(() => persistRuntimeExecutionEvent(this.tasks, this.executionEvents, event))
+        const sessionId = typeof event.properties?.sessionID === "string" ? event.properties.sessionID : undefined
+        if (sessionId && isConversationEvent(event.type)) this.conversationPersistence?.schedule(sessionId)
         await this.execution.handleRuntimeEvent(event)
       },
     })
@@ -100,6 +116,7 @@ export class ForemanRuntimeController {
       await this.dropConnection()
       throw new Error("reason" in state ? state.reason : "OpenCode could not be connected")
     }
+    void this.conversationPersistence?.reconcileAll()
     const secretRef = input.mode === "external" && this.secrets.storageMode === "os-vault" ? activeSecretRef : undefined
     this.settingsRepository?.save({
       mode: input.mode,
@@ -146,6 +163,7 @@ export class ForemanRuntimeController {
   private lastRestoreError?: string
 
   private async dropConnection(): Promise<void> {
+    await this.conversationPersistence?.flush()
     await this.supervisor?.disconnect()
     this.supervisor = undefined
     this.gateway = undefined
@@ -154,7 +172,18 @@ export class ForemanRuntimeController {
   }
 
   /** Stop active resources during app shutdown without changing the user's auto-connect preference. */
-  async close(): Promise<void> { await this.dropConnection() }
+  async close(): Promise<void> {
+    await this.conversationPersistence?.close()
+    await this.dropConnection()
+  }
+}
+
+function isConversationEvent(type: string): boolean {
+  return type === "session.execution.started" || type === "session.step.started" || type === "session.text.delta"
+    || type === "session.tool.input.started" || type === "session.tool.success"
+    || type === "session.tool.failed" || type === "session.tool.progress" || type === "session.message.content.updated"
+    || type === "session.step.ended" || type === "session.execution.succeeded" || type === "session.execution.failed"
+    || type === "session.execution.interrupted" || type === "session.idle"
 }
 
 export function persistRuntimeExecutionEvent(tasks: TaskRepository, repository: ExecutionEventRepository | undefined, event: RuntimeEvent, now = Date.now()): void {
