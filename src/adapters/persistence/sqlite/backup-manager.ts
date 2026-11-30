@@ -25,12 +25,12 @@ export class ForemanBackupManager {
         if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") throw new Error("Staged database failed SQLite integrity verification")
         if (validation.schemaVersion() !== inspected.manifest.schemaVersion) throw new Error("Staged database schema does not match the backup manifest")
         const tableNames = new Set((validation.connection.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>).map((row) => row.name))
-        for (const required of ["tasks", "projects", "activity_events", "execution_events", "runtime_connection_settings", "conversation_sessions", "conversation_messages", "model_preferences", "schema_migrations"]) {
+        for (const required of ["tasks", "projects", "activity_events", "execution_events", "runtime_connection_settings", "conversation_sessions", "conversation_messages", "model_preferences", "inbox_read_state", "schema_migrations"]) {
           if (!tableNames.has(required)) throw new Error(`Backup is missing required Foreman table: ${required}`)
         }
         const objects = validation.connection.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").all() as Array<{ type: string; name: string }>
         const allowedObjects = new Set([
-          "table:projects", "table:tasks", "table:activity_events", "table:execution_events", "table:task_start_claims", "table:runtime_connection_settings", "table:conversation_sessions", "table:conversation_messages", "table:model_preferences", "table:schema_migrations",
+          "table:projects", "table:tasks", "table:activity_events", "table:execution_events", "table:task_start_claims", "table:runtime_connection_settings", "table:conversation_sessions", "table:conversation_messages", "table:model_preferences", "table:inbox_read_state", "table:schema_migrations",
           "index:tasks_project_directory_idx", "index:tasks_column_updated_idx", "index:activity_task_time_idx", "index:activity_time_idx", "index:execution_events_task_time_idx", "index:execution_events_session_idx", "index:conversation_sessions_task_idx", "index:conversation_messages_order_idx",
           "trigger:tasks_session_id_immutable", "trigger:activity_events_append_only_update", "trigger:activity_events_append_only_delete", "trigger:execution_events_append_only_update", "trigger:execution_events_append_only_delete",
         ])

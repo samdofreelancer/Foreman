@@ -44,7 +44,7 @@ describe("SQLite persistence", () => {
     tasks.create(task)
     activities.append(activity)
 
-    expect(db.schemaVersion()).toBe(6)
+    expect(db.schemaVersion()).toBe(7)
     expect(projects.getById(project.id)).toEqual(project)
     expect(tasks.getById(task.id)).toEqual(task)
     expect(activities.listForTask(task.id)).toEqual([activity])
@@ -229,11 +229,11 @@ describe("SQLite persistence", () => {
   it("opens a migrated database in read-only mode without changing its schema", () => {
     const db = database()
     const path = db.path
-    expect(db.schemaVersion()).toBe(6)
+    expect(db.schemaVersion()).toBe(7)
     db.close()
     const readOnly = new SqliteDatabase(path, { readonly: true })
     databases.push(readOnly)
-    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 6 })
+    expect(readOnly.health()).toEqual({ status: "ready", schemaVersion: 7 })
     expect(() => readOnly.transaction(() => 1)).toThrow()
     readOnly.close()
   })

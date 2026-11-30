@@ -7,7 +7,7 @@ test("launches independently and renders the Board without OpenCode", async ({ p
   await expect(page.getByText("OpenCode disconnected").first()).toBeVisible()
   await expect(page.getByText("Local app running")).toBeVisible()
   const health = await page.request.get("/api/health")
-  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 6 }, runtime: { status: "disconnected" } })
+  expect(await health.json()).toMatchObject({ status: "ok", server: { status: "ready" }, database: { status: "ready", schemaVersion: 7 }, runtime: { status: "disconnected" } })
   await expect(page.getByText("Plan and track work by task, not by chat session.")).toBeVisible()
 })
 
@@ -30,6 +30,22 @@ test("supports direct route navigation and refresh", async ({ page, isMobile }) 
   if (isMobile) await page.getByRole("navigation", { name: "Primary tabs" }).getByRole("link", { name: "Board" }).click()
   else await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Board" }).click()
   await expect(page).toHaveURL(/\/board$/)
+})
+
+test("keeps page-operation errors scoped to the page where they occurred", async ({ page, isMobile }) => {
+  await page.route("**/api/tasks", (route) => route.fulfill({
+    status: 503,
+    contentType: "application/json",
+    body: JSON.stringify({ error: { message: "Task list is temporarily unavailable." } }),
+  }))
+  await page.goto("/board")
+  await expect(page.getByRole("alert")).toContainText("Task list is temporarily unavailable.")
+
+  if (isMobile) await page.getByRole("navigation", { name: "Primary tabs" }).getByRole("link", { name: "Projects" }).click()
+  else await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Projects" }).click()
+
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible()
+  await expect(page.getByRole("alert")).toHaveCount(0)
 })
 
 test("shows fixed bottom tabs on mobile and keeps the desktop sidebar", async ({ page, isMobile }) => {
@@ -64,6 +80,22 @@ test("keeps the application within the viewport without horizontal page overflow
   await page.goto("/board")
   const dimensions = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }))
   expect(dimensions.content).toBeLessThanOrEqual(dimensions.viewport)
+})
+
+test("scrolls long Projects content inside the page pane instead of the document", async ({ page }) => {
+  await page.goto("/projects")
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible()
+  const pagePane = page.locator(".page-content")
+  await page.locator(".projects-overview").evaluate((element) => { (element as HTMLElement).style.minHeight = "1800px" })
+
+  await expect.poll(() => pagePane.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  const before = await page.evaluate(() => ({ documentHeight: document.documentElement.scrollHeight, viewportHeight: document.documentElement.clientHeight, windowY: window.scrollY }))
+  expect(before.documentHeight).toBeLessThanOrEqual(before.viewportHeight)
+  expect(before.windowY).toBe(0)
+
+  await pagePane.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  await expect.poll(() => pagePane.evaluate((element) => element.scrollTop > 0)).toBe(true)
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
 test("manages tasks on the Board and persists changes across reload", async ({ page }) => {
@@ -109,14 +141,25 @@ test("manages tasks on the Board and persists changes across reload", async ({ p
 test("adds projects manually and shows task activity", async ({ page, isMobile }) => {
   const projectName = `Local tools ${Date.now()}`
   await page.goto("/projects")
+  await page.getByText("＋ Add manually").click()
   await page.getByLabel("Project name").fill(projectName)
   await page.getByLabel("Absolute folder path").fill(`C:\\work\\${projectName.replaceAll(" ", "-")}`)
-  await page.getByRole("button", { name: "Add project" }).click()
+  await page.getByRole("button", { name: "Add project", exact: true }).click()
   await expect(page.getByText(projectName, { exact: true })).toBeVisible()
   if (isMobile) await page.getByRole("navigation", { name: "Primary tabs" }).getByRole("link", { name: "Activity" }).click()
   else await page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Activity" }).click()
   await expect(page.getByRole("heading", { name: "Activity", exact: true })).toBeVisible()
   await expect(page.getByText(`Added project: ${projectName}`)).toBeVisible()
+})
+
+test("opens the native Windows folder picker and fills the selected project directory", async ({ page }) => {
+  await page.route("**/api/filesystem/pick-folder**", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ path: "C:\\work\\foreman" }) }))
+  await page.goto("/projects")
+  await page.getByText("＋ Add manually").click()
+  await expect(page.getByText("Opens the Windows folder selection dialog on the PC running Foreman.")).toBeVisible()
+  await page.getByRole("button", { name: "Browse…" }).click()
+  await expect(page.getByLabel("Absolute folder path")).toHaveValue("C:\\work\\foreman")
+  await expect(page.getByLabel("Project name")).toHaveValue("foreman")
 })
 
 test("filters tasks across projects and supports keyboard task opening", async ({ page }) => {
@@ -474,6 +517,16 @@ test("shows Inbox permissions and questions and sends only explicit human respon
 
   await page.goto("/inbox")
   await expect(page.getByRole("heading", { name: "Inbox", exact: true })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "What needs your decision?" })).toBeVisible()
+  await expect(page.getByRole("group", { name: "Filter inbox items" })).toContainText("Permissions")
+  await page.getByRole("group", { name: "Filter inbox items" }).getByRole("button", { name: /Questions/ }).click()
+  await expect(page.getByText("Allow OpenCode to write config.json?")).toHaveCount(0)
+  await expect(page.getByText("Select target")).toBeVisible()
+  await page.getByRole("group", { name: "Filter inbox items" }).getByRole("button", { name: /All/ }).click()
+  await page.getByRole("textbox", { name: "Search inbox" }).fill("configuration")
+  await expect(page.getByText("Allow OpenCode to write config.json?")).toBeVisible()
+  await expect(page.getByText("Select target")).toHaveCount(0)
+  await page.getByRole("textbox", { name: "Search inbox" }).fill("")
   await expect(page.getByText("Allow OpenCode to write config.json?")).toBeVisible()
   await expect(page.getByText("Select target")).toBeVisible()
   await page.getByRole("button", { name: "Allow once" }).click()
@@ -485,23 +538,29 @@ test("shows Inbox permissions and questions and sends only explicit human respon
   expect(questionAnswered).toBe(true)
 })
 
-test("shows independent Foreman, SQLite and OpenCode health on Settings", async ({ page }) => {
+test("prioritizes OpenCode setup, explains startup failures and keeps system health visible on Settings", async ({ page }) => {
   await page.route("**/api/runtime", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-    runtime: { status: "stale", mode: "external", version: "2.4.2", reason: "connection reset" },
+    runtime: { status: "stale", mode: "managed", version: "2.4.2", reason: "Windows OpenCode server did not become healthy within 20000 ms" },
     settings: { mode: "external", endpoint: "https://opencode.example.test", username: "dev", credentialRequired: true, autoConnect: false, updatedAt: 1 },
   }) }))
   await page.route("**/api/health", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
     status: "ok", server: { status: "ready", uptimeSeconds: 120, nodeVersion: "v22.23.5" },
-    database: { status: "ready", schemaVersion: 6 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
+    database: { status: "ready", schemaVersion: 7 }, runtime: { status: "stale", mode: "external", version: "2.4.2" },
   }) }))
   await page.goto("/settings")
-  await expect(page.getByRole("heading", { name: "Application health" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Connect OpenCode" })).toBeVisible()
+  await expect(page.getByText("OpenCode did not finish starting")).toBeVisible()
+  await expect(page.getByText(/local server did not become ready in time/)).toBeVisible()
+  await expect(page.getByText("Windows OpenCode server did not become healthy within 20000 ms")).not.toBeVisible()
+  await page.getByText("Technical details").click()
+  await expect(page.getByText("Windows OpenCode server did not become healthy within 20000 ms")).toBeVisible()
   await expect(page.getByText("Foreman server")).toBeVisible()
-  await expect(page.getByText("SQLite database")).toBeVisible()
-  await expect(page.getByText("OpenCode runtime", { exact: true })).toBeVisible()
-  await expect(page.getByText("Connection stale")).toBeVisible()
-  await expect(page.getByText(/Password is not persisted/)).toBeVisible()
-  await expect(page.getByRole("button", { name: "Reconnect saved runtime" })).toBeDisabled()
+  await expect(page.getByText("Local database", { exact: true })).toBeVisible()
+  await expect(page.getByText("OpenCode", { exact: true }).last()).toBeVisible()
+  await expect(page.locator(".runtime-status-chip")).toContainText("Connection issue")
+  await expect(page.getByText(/A password is required again/)).toBeVisible()
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeDisabled()
+  await expect(page.locator(".backup-disclosure")).not.toHaveAttribute("open", "")
 })
 
 test("discovers models, saves a Foreman default and offers task-level model overrides", async ({ page }) => {
@@ -551,7 +610,7 @@ test("downloads a backup and requires a verified preview plus confirmation befor
   await page.route("**/api/backup/preview", async (route) => {
     expect(route.request().headers()["content-type"]).toContain("application/vnd.foreman.backup")
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ preview: {
-      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 6, databaseBytes: 4096 },
+      token: "restore-preview-token", manifest: { createdAt: "2026-11-28T00:00:00.000Z", schemaVersion: 7, databaseBytes: 4096 },
       counts: { tasks: 12, projects: 3, activities: 48 }, expiresInSeconds: 600,
     } }) })
   })
@@ -560,7 +619,8 @@ test("downloads a backup and requires a verified preview plus confirmation befor
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { restored: true, rollbackAvailable: true } }) })
   })
   await page.goto("/settings")
-  await expect(page.getByRole("heading", { name: "Backup & restore" })).toBeVisible()
+  await page.locator(".backup-disclosure > summary").click()
+  await expect(page.getByRole("heading", { name: "Protect your workspace" })).toBeVisible()
   const download = page.waitForEvent("download")
   await page.getByRole("button", { name: "Download backup" }).click()
   expect((await download).suggestedFilename()).toMatch(/foreman-backup-.*\.fbackup/)
@@ -585,9 +645,16 @@ test("discovers connected OpenCode projects and imports them without removing ma
     await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ imported: true, project: { id: "project-alpha", name: "Alpha", directory: "C:\\work\\alpha", createdAt: 1, updatedAt: 1 } }) })
   })
   await page.goto("/projects")
-  await expect(page.getByRole("heading", { name: "Discover from OpenCode" })).toBeVisible()
+  await expect(page.getByRole("heading", { name: "Everything starts with a project" })).toBeVisible()
+  await page.getByText("Import from OpenCode").click()
+  await expect(page.getByRole("heading", { name: "OpenCode projects" })).toBeVisible()
   await expect(page.getByText("C:\\work\\alpha")).toBeVisible()
-  await page.getByRole("button", { name: "Add to Foreman" }).click()
-  await expect(page.getByRole("button", { name: "Added" })).toBeVisible()
-  await expect(page.getByRole("heading", { name: "Add a local project" })).toBeVisible()
+  await page.locator(".discovered-project-row").getByRole("button", { name: "＋ Add project" }).click()
+  await expect(page.getByRole("heading", { name: "Alpha", exact: true })).toBeVisible()
+  await page.locator(".project-import-filters button:nth-child(3)").click()
+  await expect(page.locator(".discovered-project-row")).toHaveCount(1)
+  await page.locator(".project-import-filters button:nth-child(2)").click()
+  await expect(page.getByText("No matching projects")).toBeVisible()
+  await page.getByText("＋ Add manually").click()
+  await expect(page.getByLabel("Project name")).toBeVisible()
 })

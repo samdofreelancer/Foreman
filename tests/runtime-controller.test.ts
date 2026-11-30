@@ -121,6 +121,7 @@ describe("ForemanRuntimeController", () => {
     const managed = fixture()
     managed.settings.save({ mode: "managed", executable: "opencode-2.4.2", credentialRequired: false, autoConnect: true, updatedAt: 1 })
     await managed.controller.restore()
+    await vi.waitFor(() => expect(managed.controller.status.status).toBe("connected"))
     expect(managed.controller.status.status).toBe("connected")
     expect(managed.managed.start).toHaveBeenCalledTimes(1)
 
@@ -132,6 +133,60 @@ describe("ForemanRuntimeController", () => {
     expect(external.managed.start).not.toHaveBeenCalled()
   })
 
+  it("retries a transient startup failure with one managed process attempt at a time", async () => {
+    const f = fixture()
+    f.settings.save({ mode: "managed", executable: "opencode-2.4.2", credentialRequired: false, autoConnect: true, updatedAt: 1 })
+    f.managed.start.mockRejectedValueOnce(new Error("Windows Host Agent is temporarily unavailable"))
+
+    await f.controller.restore()
+    expect(f.controller.status.status).toBe("connecting")
+    await vi.waitFor(() => expect(f.controller.status.status).toBe("connected"), { timeout: 4_000 })
+    expect(f.managed.start).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not retry a permanent unsupported OpenCode version during startup", async () => {
+    const f = fixture()
+    f.settings.save({ mode: "managed", executable: "opencode-1.x", credentialRequired: false, autoConnect: true, updatedAt: 1 })
+    f.gateway.health = vi.fn(async () => ({ connected: false, version: "1.19.6", reason: "Unsupported OpenCode version" }))
+
+    await f.controller.restore()
+    await vi.waitFor(() => expect(f.controller.status.status).toBe("disconnected"))
+
+    expect(f.managed.start).toHaveBeenCalledTimes(1)
+    expect(f.controller.status).toMatchObject({ status: "disconnected", reason: "Unsupported OpenCode version" })
+  })
+
+  it("cancels pending startup retries when the user explicitly disconnects", async () => {
+    const f = fixture()
+    f.settings.save({ mode: "managed", executable: "opencode-2.4.2", credentialRequired: false, autoConnect: true, updatedAt: 1 })
+    f.managed.start.mockRejectedValue(new Error("Windows Host Agent is temporarily unavailable"))
+
+    await f.controller.restore()
+    await vi.waitFor(() => expect(f.managed.start).toHaveBeenCalledTimes(1))
+    await f.controller.disconnect()
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+
+    expect(f.managed.start).toHaveBeenCalledTimes(1)
+    expect(f.settings.get()).toMatchObject({ autoConnect: false })
+    expect(f.controller.status.status).toBe("disconnected")
+  })
+
+  it("does not let an in-flight startup restore re-enable auto-connect after explicit disconnect", async () => {
+    const f = fixture()
+    f.settings.save({ mode: "managed", executable: "opencode-2.4.2", credentialRequired: false, autoConnect: true, updatedAt: 1 })
+    let finishStart!: (endpoint: string) => void
+    f.managed.start.mockImplementation(() => new Promise((resolve) => { finishStart = resolve }))
+
+    await f.controller.restore()
+    await vi.waitFor(() => expect(f.managed.start).toHaveBeenCalledTimes(1))
+    await f.controller.disconnect()
+    finishStart("http://127.0.0.1:4096")
+    await vi.waitFor(() => expect(f.managed.stop).toHaveBeenCalled())
+
+    expect(f.settings.get()).toMatchObject({ autoConnect: false })
+    expect(f.controller.status.status).toBe("disconnected")
+  })
+
   it("preserves auto-connect settings on application shutdown while explicit disconnect disables them", async () => {
     const f = fixture()
     await f.controller.connect({ mode: "managed", executable: "opencode-2.4.2" })
@@ -140,6 +195,7 @@ describe("ForemanRuntimeController", () => {
     expect(f.managed.stop).toHaveBeenCalledTimes(1)
 
     await f.controller.restore()
+    await vi.waitFor(() => expect(f.controller.status.status).toBe("connected"))
     expect(f.controller.status.status).toBe("connected")
     await f.controller.disconnect()
     expect(f.settings.get()).toMatchObject({ autoConnect: false })

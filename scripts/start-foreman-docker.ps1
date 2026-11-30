@@ -87,8 +87,11 @@ $agent = Start-Process -FilePath "node" -ArgumentList @(
 ) -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 2
 try {
-  $agentHealth = Invoke-WebRequest -Uri "https://${windowsHost}:4320/health" -Headers @{ Authorization = "Bearer $hostAgentToken" } -UseBasicParsing -SkipCertificateCheck -TimeoutSec 5
-  if ($agentHealth.StatusCode -ne 200) { throw "OpenCode host agent health check returned HTTP $($agentHealth.StatusCode)." }
+  # Windows PowerShell 5.1 does not support Invoke-WebRequest -SkipCertificateCheck.
+  # The agent certificate is pinned inside the Foreman container; this local
+  # bootstrap probe only verifies that the freshly started process is responding.
+  & node -e "const https=require('https');const request=https.get({hostname:'$windowsHost',port:4320,path:'/health',headers:{authorization:'Bearer '+process.env.FOREMAN_HOST_AGENT_TOKEN},rejectUnauthorized:false,timeout:5000},response=>{response.resume();if(response.statusCode!==200)process.exitCode=1;else process.stdout.write('Windows Host Agent healthy.\\n')});request.on('error',error=>{process.stderr.write(error.message+'\\n');process.exitCode=1});request.on('timeout',()=>request.destroy(new Error('Host Agent health check timed out')))"
+  if ($LASTEXITCODE -ne 0) { throw "OpenCode host agent health check failed." }
 } catch {
   Stop-Process -Id $agent.Id -Force -ErrorAction SilentlyContinue
   throw

@@ -43,8 +43,8 @@ describe("Foreman backup and restore", () => {
     const f = fixture()
     addTask(f.tasks, "task-a", "Alpha")
     const archive = await createBackupArchive(f.database)
-    const inspected = inspectBackupArchive(archive, 6)
-    expect(inspected.manifest).toMatchObject({ format: "foreman-sqlite-backup", formatVersion: 1, schemaVersion: 6 })
+    const inspected = inspectBackupArchive(archive, 7)
+    expect(inspected.manifest).toMatchObject({ format: "foreman-sqlite-backup", formatVersion: 1, schemaVersion: 7 })
     expect(inspected.database.byteLength).toBeGreaterThan(0)
     expect(inspected.manifest.databaseBytes).toBe(inspected.database.byteLength)
   })
@@ -53,10 +53,10 @@ describe("Foreman backup and restore", () => {
     const f = fixture()
     const archive = await createBackupArchive(f.database)
     expect(() => inspectBackupArchive(Buffer.from("not a backup"), 6)).toThrow(/not a supported/i)
-    expect(() => inspectBackupArchive(archive, 2)).toThrow(/schema version 6 is incompatible/i)
+    expect(() => inspectBackupArchive(archive, 2)).toThrow(/schema version 7 is incompatible/i)
     const corrupted = Buffer.from(archive)
     corrupted[corrupted.length - 1] ^= 0xff
-    expect(() => inspectBackupArchive(corrupted, 6)).toThrow(/checksum/i)
+    expect(() => inspectBackupArchive(corrupted, 7)).toThrow(/checksum/i)
   })
 
   it("rejects an archive whose manifest JSON is malformed", async () => {
@@ -90,7 +90,7 @@ describe("Foreman backup and restore", () => {
     addTask(f.tasks, "task-private", "Private task")
     f.settings.save({ mode: "external", endpoint: "https://private.example.test", username: "operator", secretRef: "vault-ref-sensitive", credentialRequired: false, autoConnect: true, updatedAt: Date.now() })
     const archive = await createBackupArchive(f.database)
-    const inspected = inspectBackupArchive(archive, 6)
+    const inspected = inspectBackupArchive(archive, 7)
     const staged = join(f.directory, "inspect.sqlite")
     writeFileSync(staged, inspected.database)
     const restored = new SqliteDatabase(staged, { readonly: true })
@@ -124,7 +124,7 @@ describe("Foreman backup and restore", () => {
       { id: "user-backup", text: "Inspect this repository" },
       { id: "assistant-backup", parts: [{ id: "tool-backup", input: { path: "src/index.ts", token: "[redacted]" }, output: "Read successfully" }] },
     ])
-    const restoredBytes = (await import("../src/adapters/persistence/sqlite/backup-archive")).inspectBackupArchive(archive, 6).database
+    const restoredBytes = (await import("../src/adapters/persistence/sqlite/backup-archive")).inspectBackupArchive(archive, 7).database
     expect(restoredBytes.toString("latin1")).not.toContain("must-not-appear")
   })
 
@@ -164,7 +164,7 @@ describe("Foreman backup and restore", () => {
     writeFileSync(invalid, "not sqlite")
     expect(() => f.database.replaceFromFile(invalid)).toThrow()
     expect(f.tasks.list().map((task) => task.id)).toEqual(["keep-me"])
-    expect(f.database.health()).toMatchObject({ status: "ready", schemaVersion: 6 })
+    expect(f.database.health()).toMatchObject({ status: "ready", schemaVersion: 7 })
   })
 
   it("keeps the successful restore rollback file on disk", async () => {

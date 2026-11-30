@@ -168,4 +168,11 @@ export const migrations: Migration[] = [
       `)
     },
   },
+  {
+    version: 7,
+    name: "inbox-read-state",
+    up(database) {
+      database.exec(`CREATE TABLE inbox_read_state (item_id TEXT PRIMARY KEY NOT NULL, read_at INTEGER NOT NULL CHECK(read_at >= 0));`)
+    },
+  },
 ]

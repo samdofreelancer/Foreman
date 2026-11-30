@@ -2,8 +2,8 @@ import { request as httpRequest } from "node:http"
 import { createServer as createHttpsServer } from "node:https"
 import { spawn, execFileSync } from "node:child_process"
 import { createServer as createNetServer } from "node:net"
-import { existsSync, readFileSync, readdirSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { join, win32 } from "node:path"
 import { timingSafeEqual, randomBytes } from "node:crypto"
 import { Transform } from "node:stream"
 
@@ -152,6 +152,55 @@ const server = createHttpsServer({
   }
   if (request.method === "GET" && request.url === "/health") {
     response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ status: "ok", managed: !!child && child.exitCode === null }))
+    return
+  }
+  if (request.method === "GET" && request.url === "/filesystem/roots") {
+    const roots = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | ForEach-Object { $_.RootDirectory.FullName }"], { encoding: "utf8", windowsHide: true, timeout: 5000 })
+      .split(/\r?\n/).map((value) => value.trim()).filter((value) => /^[A-Za-z]:\\$/.test(value))
+    response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ directories: roots.map((directory) => ({ name: directory, path: directory })) }))
+    return
+  }
+  if (request.method === "GET" && request.url?.startsWith("/filesystem/pick?")) {
+    try {
+      const url = new URL(request.url, "https://localhost")
+      const initialPath = url.searchParams.get("path") ?? ""
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        "Add-Type -AssemblyName System.Windows.Forms",
+        "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog",
+        "$dialog.Description = 'Select the project folder for Foreman'",
+        "$dialog.ShowNewFolderButton = $false",
+        "$dialog.RootFolder = [System.Environment+SpecialFolder]::MyComputer",
+        ...(initialPath && win32.isAbsolute(initialPath) && !initialPath.startsWith("\\\\") ? ["$candidate = '" + initialPath.replace(/'/g, "''") + "'", "if (Test-Path -LiteralPath $candidate -PathType Container) { $dialog.SelectedPath = $candidate }"] : []),
+        "if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::WriteLine($dialog.SelectedPath) }",
+        "$dialog.Dispose()",
+      ].join("; ")
+      const encoded = Buffer.from(script, "utf16le").toString("base64")
+      const selected = execFileSync("powershell.exe", ["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], { encoding: "utf8", windowsHide: true, timeout: 300000 })
+        .trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? ""
+      if (!selected) { response.writeHead(204, { "cache-control": "no-store" }).end(); return }
+      if (!win32.isAbsolute(selected) || selected.startsWith("\\\\") || !statSync(selected).isDirectory()) throw new Error("Windows returned an invalid folder selection.")
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ path: win32.normalize(selected) }))
+    } catch (error) {
+      response.writeHead(500, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ error: error instanceof Error ? error.message.slice(0, 200) : "Windows folder picker could not be opened." }))
+    }
+    return
+  }
+  if (request.method === "GET" && request.url?.startsWith("/filesystem/children?")) {
+    try {
+      const url = new URL(request.url, "https://localhost")
+      const requested = url.searchParams.get("path")
+      if (!requested || !win32.isAbsolute(requested) || requested.startsWith("\\\\")) throw new Error("Choose an absolute local folder path.")
+      const directory = win32.normalize(requested)
+      if (!statSync(directory).isDirectory()) throw new Error("This path is not a folder.")
+      const entries = readdirSync(directory, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && entry.name !== "System Volume Information" && entry.name !== "$RECYCLE.BIN")
+        .map((entry) => ({ name: entry.name, path: win32.join(directory, entry.name) }))
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ path: directory, parent: win32.dirname(directory) === directory ? null : win32.dirname(directory), directories: entries }))
+    } catch (error) {
+      response.writeHead(400, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ error: error instanceof Error ? error.message.slice(0, 200) : "Folder could not be read." }))
+    }
     return
   }
   if (request.method === "POST" && request.url === "/runtime/start") {

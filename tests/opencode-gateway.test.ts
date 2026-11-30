@@ -44,7 +44,10 @@ function fakeClient() {
     permission: {
       list: vi.fn().mockResolvedValue([{ id: "perm-1", sessionID: "ses-1", action: "write", resources: [] }]),
       reply: vi.fn().mockResolvedValue(undefined),
-      request: { list: vi.fn().mockResolvedValue({ data: [{ id: "perm-1", sessionID: "ses-1", action: "write", resources: [] }] }) },
+      request: { list: vi.fn().mockResolvedValue({ data: [
+        { id: "perm-1", sessionID: "ses-1", action: "shell", resources: ["git diff"] },
+        { id: "perm-other", sessionID: "ses-2", action: "shell", resources: ["npm test"] },
+      ] }) },
     },
     form: { list: vi.fn().mockResolvedValue({ data: [{ id: "form-1", sessionID: "ses-1" }] }) },
     event: { subscribe: vi.fn(() => (async function* () {
@@ -118,7 +121,9 @@ describe("OpenCodeGatewayAdapter", () => {
   it("maps permissions and forms without auto-approving or auto-answering", async () => {
     const client = fakeClient()
     const gateway = new OpenCodeGatewayAdapter(client as never)
-    expect(await gateway.listPendingPermissions("ses-1")).toMatchObject([{ id: "perm-1", sessionId: "ses-1" }])
+    expect(await gateway.listPendingPermissions("ses-1")).toMatchObject([{ id: "perm-1", sessionId: "ses-1", title: "shell", metadata: { resources: ["git diff"] } }])
+    expect(client.permission.request.list).toHaveBeenCalledOnce()
+    expect(client.permission.list).not.toHaveBeenCalled()
     await gateway.replyPermission({ permissionId: "perm-1", response: "once" })
     expect(client.permission.reply).toHaveBeenCalledWith({ sessionID: "ses-1", requestID: "perm-1", decision: "once" })
     expect(await gateway.listPendingQuestions("ses-1")).toMatchObject([{ id: "form-1", sessionId: "ses-1" }])

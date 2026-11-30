@@ -37,6 +37,7 @@ export function App() {
   const [startup, setStartup] = createSignal<StartupState>("loading")
   const [startupError, setStartupError] = createSignal("")
   const [drawerOpen, setDrawerOpen] = createSignal(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = createSignal(window.localStorage.getItem("foreman.sidebar.collapsed") === "true")
   const [serverOnline, setServerOnline] = createSignal(true)
   const [csrfToken, setCsrfToken] = createSignal("")
   const [runtimeState, setRuntimeState] = createSignal<{ status: string; version?: string; mode?: string }>({ status: "disconnected" })
@@ -46,6 +47,12 @@ export function App() {
     if (window.location.pathname !== path) window.history.pushState({}, "", path)
     setRoute(path)
     setDrawerOpen(false)
+  }
+
+  const toggleSidebar = () => {
+    const collapsed = !sidebarCollapsed()
+    setSidebarCollapsed(collapsed)
+    window.localStorage.setItem("foreman.sidebar.collapsed", String(collapsed))
   }
 
   const onPopState = () => { setRoute(normalizeRoute(window.location.pathname)); setDrawerOpen(false) }
@@ -76,6 +83,13 @@ export function App() {
 
   createEffect(() => { void initialize() })
 
+  const healthMonitor = window.setInterval(() => {
+    void fetch("/api/health", { cache: "no-store" })
+      .then((response) => setServerOnline(response.ok))
+      .catch(() => setServerOnline(false))
+  }, 5_000)
+  onCleanup(() => window.clearInterval(healthMonitor))
+
   const activeTitle = () => routeTitle(route())
 
   return <Show when={startup() === "ready"} fallback={
@@ -100,7 +114,7 @@ export function App() {
       <p class="startup-footnote">Runs locally. Your tasks stay on this machine.</p>
     </main>
   }>
-    <div class="app-frame">
+    <div classList={{ "app-frame": true, "sidebar-collapsed": sidebarCollapsed() }}>
       <Show when={drawerOpen()}><button class="drawer-backdrop" aria-label="Close navigation" onClick={() => setDrawerOpen(false)} /></Show>
       <aside classList={{ sidebar: true, "sidebar-open": drawerOpen() }} aria-label="Main navigation">
         <div class="sidebar-brand">
@@ -120,8 +134,8 @@ export function App() {
         </nav>
         <div class="sidebar-spacer" />
         <div class="runtime-card">
-          <div class="runtime-card-top"><span class={`status-dot ${runtimeState().status === "connected" ? "status-online" : "status-muted"}`}/><span>OpenCode</span><span class="runtime-state">{runtimeState().status === "connected" ? runtimeState().version ?? "Connected" : runtimeState().status}</span></div>
-          <p>{runtimeState().status === "connected" ? `${runtimeState().mode ?? "Runtime"} mode is ready for explicit task execution.` : "Connect a runtime to start executing tasks."}</p>
+          <div class="runtime-card-top"><span class={`status-dot ${runtimeState().status === "connected" ? "status-online" : "status-muted"}`}/><span>OpenCode</span><span class="runtime-state">{runtimeState().status === "connected" ? runtimeState().version ?? "Connected" : runtimeState().status === "connecting" ? "Connecting…" : runtimeState().status === "stale" ? "Connection issue" : "Disconnected"}</span></div>
+          <p>{runtimeState().status === "connected" ? `${runtimeState().mode ?? "Runtime"} mode is ready for explicit task execution.` : runtimeState().status === "connecting" ? "Restoring your saved OpenCode connection…" : runtimeState().status === "stale" ? "OpenCode connection needs attention." : "Connect a runtime to start executing tasks."}</p>
           <button class="runtime-link" onClick={() => navigate("/settings")}>Connection settings <Icon name="arrow" size={14}/></button>
         </div>
         <a classList={{ "nav-link": true, "settings-link": true, active: route() === "/settings" }} href="/settings" onClick={(event) => { event.preventDefault(); navigate("/settings") }}><Icon name="settings"/><span>Settings</span></a>
@@ -129,7 +143,9 @@ export function App() {
       </aside>
 
       <div class="main-panel">
+        <Show when={!serverOnline()}><div class="workspace-alert global-server-alert" role="alert">Foreman server connection lost. The application will recover when the local service is available again.</div></Show>
         <header class="topbar">
+          <button class="icon-button desktop-sidebar-toggle" aria-label={sidebarCollapsed() ? "Expand sidebar" : "Collapse sidebar"} title={sidebarCollapsed() ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!sidebarCollapsed()} onClick={toggleSidebar}><Icon name="menu"/></button>
           <button class="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setDrawerOpen(true)}><Icon name="menu"/></button>
           <div class="breadcrumbs"><span>Workspace</span><Icon name="chevron" size={14}/><strong>{activeTitle()}</strong></div>
           <div class="topbar-actions"><span class="local-indicator"><span class="status-dot status-online"/>Local app running</span><span class="topbar-divider"/><button class="help-button" aria-label="Application version">v0.1.0</button></div>

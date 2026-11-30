@@ -30,6 +30,11 @@ export class ForemanRuntimeController {
   private gateway?: OpenCodeGateway
   private supervisor?: ConnectionSupervisor
   private readonly eventListeners = new Set<(event: RuntimeEvent) => void>()
+  private restoreGeneration = 0
+  private restoreWorker?: Promise<void>
+  private restoreWaitCancel?: () => void
+  private connectInFlight?: Promise<RuntimeStatus>
+  private restoreConnecting = false
   private readonly executionEvents?: ExecutionEventRepository
   private readonly modelSettings?: ModelSettingsRepository
   private readonly conversationPersistence?: ConversationPersistenceService
@@ -71,6 +76,7 @@ export class ForemanRuntimeController {
     const state = this.supervisor?.state ?? { status: "disconnected" as const }
     const endpoint = this.connection.endpoint?.replace(/\/+$/, "")
     const serverKey = endpoint ? Buffer.from(endpoint, "utf8").toString("base64url") : undefined
+    if (this.restoreConnecting && state.status === "disconnected") return { status: "connecting", mode: this.connection.connectionMode }
     return { ...state, ...(state.status === "disconnected" && this.lastRestoreError ? { reason: this.lastRestoreError } : {}), mode: this.connection.connectionMode, ...(endpoint && serverKey ? { sessionBaseUrl: `${endpoint}/server/${serverKey}/session` } : {}) }
   }
 
@@ -102,6 +108,20 @@ export class ForemanRuntimeController {
   }
 
   async connect(input: RuntimeConnectInput): Promise<RuntimeStatus> {
+    if (this.connectInFlight) return this.connectInFlight
+    const pendingRestore = this.restoreWorker
+    this.restoreGeneration++
+    this.restoreConnecting = false
+    this.restoreWaitCancel?.()
+    const operation = (async () => {
+      if (pendingRestore) await pendingRestore
+      return this.performConnect(input)
+    })()
+    this.connectInFlight = operation
+    try { return await operation } finally { if (this.connectInFlight === operation) this.connectInFlight = undefined }
+  }
+
+  private async performConnect(input: RuntimeConnectInput, options: { persistSettings?: boolean } = {}): Promise<RuntimeStatus> {
     if (this.connection.connectionMode) throw new Error("Disconnect the current OpenCode runtime before connecting another")
     let activeSecretRef: string | undefined
     if (input.mode === "managed") {
@@ -141,7 +161,7 @@ export class ForemanRuntimeController {
     }
     void this.conversationPersistence?.reconcileAll()
     const secretRef = input.mode === "external" && this.secrets.storageMode === "os-vault" ? activeSecretRef : undefined
-    this.settingsRepository?.save({
+    if (options.persistSettings !== false) this.settingsRepository?.save({
       mode: input.mode,
       ...(input.mode === "managed" && input.executable?.trim() ? { executable: input.executable.trim() } : {}),
       ...(input.mode === "external" ? { endpoint: input.endpoint, ...(input.username?.trim() ? { username: input.username.trim() } : {}) } : {}),
@@ -155,6 +175,9 @@ export class ForemanRuntimeController {
   }
 
   async disconnect(): Promise<void> {
+    this.restoreGeneration++
+    this.restoreConnecting = false
+    this.restoreWaitCancel?.()
     await this.dropConnection()
     const settings = this.settingsRepository?.get()
     if (settings) this.settingsRepository?.save({ ...settings, autoConnect: false, updatedAt: Date.now() })
@@ -164,13 +187,41 @@ export class ForemanRuntimeController {
     const settings = this.settingsRepository?.get()
     if (!settings?.autoConnect) return
     if (settings.credentialRequired) return
-    try {
-      await this.connect(settings.mode === "managed"
-        ? { mode: "managed", executable: settings.executable }
-        : { mode: "external", endpoint: settings.endpoint!, username: settings.username, secretRef: settings.secretRef })
-    } catch (error) {
-      this.lastRestoreError = error instanceof Error ? error.message.slice(0, 240) : "Saved OpenCode connection could not be restored"
+    if (this.restoreWorker) return this.restoreWorker
+    const generation = ++this.restoreGeneration
+    this.restoreConnecting = true
+    this.lastRestoreError = undefined
+    const input: RuntimeConnectInput = settings.mode === "managed"
+      ? { mode: "managed", executable: settings.executable }
+      : { mode: "external", endpoint: settings.endpoint!, username: settings.username, secretRef: settings.secretRef }
+    const worker = this.restoreWithRetry(input, generation)
+    this.restoreWorker = worker
+    void worker.finally(() => { if (this.restoreWorker === worker) this.restoreWorker = undefined })
+  }
+
+  private async restoreWithRetry(input: RuntimeConnectInput, generation: number): Promise<void> {
+    // Bounded exponential backoff: 1, 2, 4, 8, 15, 15 seconds (45 seconds total).
+    const delays = [0, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      if (generation !== this.restoreGeneration) return
+      const wait = delays[attempt]!
+      if (wait) await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => { this.restoreWaitCancel = undefined; resolve() }, wait)
+        this.restoreWaitCancel = () => { clearTimeout(timer); this.restoreWaitCancel = undefined; resolve() }
+      })
+      if (generation !== this.restoreGeneration) return
+      try {
+        await this.performConnect(input, { persistSettings: false })
+        if (generation !== this.restoreGeneration) { await this.dropConnection(); return }
+        this.lastRestoreError = undefined
+        this.restoreConnecting = false
+        return
+      } catch (error) {
+        this.lastRestoreError = error instanceof Error ? error.message.slice(0, 240) : "Saved OpenCode connection could not be restored"
+        if (isPermanentRuntimeError(error)) break
+      }
     }
+    if (generation === this.restoreGeneration) this.restoreConnecting = false
   }
 
   async reconnect(): Promise<RuntimeStatus> {
@@ -196,9 +247,19 @@ export class ForemanRuntimeController {
 
   /** Stop active resources during app shutdown without changing the user's auto-connect preference. */
   async close(): Promise<void> {
+    this.restoreGeneration++
+    this.restoreConnecting = false
+    this.restoreWaitCancel?.()
     await this.conversationPersistence?.close()
     await this.dropConnection()
   }
+}
+
+function isPermanentRuntimeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = "code" in error ? error.code : undefined
+  if (code === "UNSUPPORTED_RUNTIME_VERSION") return true
+  return /FOREMAN_HOST_AGENT_TOKEN is not configured|credential is not available|invalid runtime config|unsupported(?: OpenCode)? version|requires OpenCode 2\.4\.x/i.test(error.message)
 }
 
 function isConversationEvent(type: string): boolean {

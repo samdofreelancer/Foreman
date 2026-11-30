@@ -15,6 +15,7 @@ import type { TaskExecutionService } from "../application/task-execution"
 import type { ForemanRuntimeController, RuntimeConnectInput } from "./runtime-controller"
 import { InboxService } from "../application/inbox"
 import type { ForemanBackupManager } from "../adapters/persistence/sqlite/backup-manager"
+import type { SqliteInboxReadRepository } from "../adapters/persistence/sqlite/inbox-read-repository"
 
 const SESSION_COOKIE = "foreman_session"
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000
@@ -27,7 +28,7 @@ export type ForemanServerOptions = {
   logger?: FastifyServerOptions["logger"]
   staticRoot?: string
   health?: () => unknown
-  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; executionEvents?: ExecutionEventRepository; conversations?: ConversationRepository; transaction?: <T>(operation: () => T) => T }
+  repositories?: { tasks: TaskRepository; projects: ProjectRepository; activities: ActivityRepository; executionEvents?: ExecutionEventRepository; conversations?: ConversationRepository; inboxReadState?: SqliteInboxReadRepository; transaction?: <T>(operation: () => T) => T }
   execution?: TaskExecutionService
   runtime?: ForemanRuntimeController
   backup?: ForemanBackupManager
@@ -211,7 +212,16 @@ function registerWorkspaceApi(
     gateway: () => runtime?.activeGateway,
     runtimeStatus: () => runtime?.status.status ?? "disconnected",
   })
-  app.get("/api/inbox", async () => ({ items: await inbox.list() }))
+  app.get("/api/inbox", async () => {
+    const items = await inbox.list()
+    const readAt = repositories.inboxReadState?.listReadAt() ?? {}
+    return { items: items.map((item) => ({ ...item, readAt: readAt[item.id] })), unreadCount: items.filter((item) => readAt[item.id] === undefined).length }
+  })
+  app.post<{ Params: { id: string } }>("/api/inbox/:id/read", async (request, reply) => {
+    if (!repositories.inboxReadState) return fail(reply, 503, "INBOX_READ_STATE_UNAVAILABLE", "Inbox read state is unavailable.")
+    repositories.inboxReadState.markRead(request.params.id)
+    return { read: true }
+  })
   app.post<{ Params: { id: string } }>("/api/inbox/permissions/:id/reply", async (request, reply) => {
     if (!record(request.body) || !["once", "always", "reject"].includes(String(request.body.response))) return fail(reply, 400, "INVALID_PERMISSION_RESPONSE", "Choose once, always, or reject.")
     try {
@@ -429,6 +439,38 @@ function registerWorkspaceApi(
       if (!known.has(key)) known.set(key, { id: `local:${key}`, name: task.projectName || basename(task.projectDirectory), directory: task.projectDirectory, createdAt: task.createdAt, updatedAt: task.updatedAt })
     }
     return { projects: [...known.values()].sort((a, b) => a.name.localeCompare(b.name)) }
+  })
+  app.get<{ Querystring: { path?: string } }>("/api/filesystem/directories", async (request, reply) => {
+    const token = process.env.FOREMAN_HOST_AGENT_TOKEN
+    if (!token) return fail(reply, 503, "HOST_FILESYSTEM_UNAVAILABLE", "The Windows host folder browser is not configured. Restart Foreman on the PC.")
+    const baseUrl = (process.env.FOREMAN_HOST_AGENT_URL ?? "https://host.docker.internal:4320").replace(/\/+$/, "")
+    const endpoint = request.query.path
+      ? `${baseUrl}/filesystem/children?path=${encodeURIComponent(request.query.path)}`
+      : `${baseUrl}/filesystem/roots`
+    try {
+      const response = await fetch(endpoint, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) })
+      const payload = await response.json() as { directories?: unknown; path?: unknown; parent?: unknown; error?: unknown }
+      if (!response.ok) return fail(reply, 400, "FOLDER_READ_FAILED", typeof payload.error === "string" ? payload.error : "This folder could not be opened.")
+      return payload
+    } catch {
+      return fail(reply, 503, "HOST_FILESYSTEM_UNAVAILABLE", "Could not reach the Windows PC folder browser. Restart Foreman on the PC and try again.")
+    }
+  })
+  app.get<{ Querystring: { path?: string } }>("/api/filesystem/pick-folder", async (request, reply) => {
+    const token = process.env.FOREMAN_HOST_AGENT_TOKEN
+    if (!token) return fail(reply, 503, "HOST_FILESYSTEM_UNAVAILABLE", "The Windows folder picker is not configured. Restart Foreman on the PC.")
+    const baseUrl = (process.env.FOREMAN_HOST_AGENT_URL ?? "https://host.docker.internal:4320").replace(/\/+$/, "")
+    const endpoint = `${baseUrl}/filesystem/pick?path=${encodeURIComponent(request.query.path ?? "")}`
+    try {
+      const response = await fetch(endpoint, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(310000) })
+      if (response.status === 204) return reply.code(204).send()
+      const payload = await response.json() as { path?: unknown; error?: unknown }
+      if (!response.ok) return fail(reply, 500, "FOLDER_PICKER_FAILED", typeof payload.error === "string" ? payload.error : "Windows folder picker could not be opened.")
+      if (typeof payload.path !== "string") return fail(reply, 502, "INVALID_FOLDER_SELECTION", "Windows did not return a valid folder path.")
+      return { path: payload.path }
+    } catch {
+      return fail(reply, 503, "HOST_FILESYSTEM_UNAVAILABLE", "Could not reach the Windows PC folder picker. Restart Foreman on the PC and try again.")
+    }
   })
   app.get("/api/projects/discover", async (_request, reply) => {
     const gateway = runtime?.activeGateway

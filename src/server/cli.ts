@@ -54,7 +54,7 @@ export async function startForemanCli(options: ForemanCliOptions = {}): Promise<
       port,
       logger: options.logger,
       repositories: bootstrap.tasks && bootstrap.projects && bootstrap.activities
-        ? { tasks: bootstrap.tasks, projects: bootstrap.projects, activities: bootstrap.activities, executionEvents: bootstrap.executionEvents, conversations: bootstrap.conversations, transaction: bootstrap.transaction }
+        ? { tasks: bootstrap.tasks, projects: bootstrap.projects, activities: bootstrap.activities, executionEvents: bootstrap.executionEvents, conversations: bootstrap.conversations, inboxReadState: bootstrap.inboxReadState, transaction: bootstrap.transaction }
         : undefined,
       execution,
       runtime: runtimeController,

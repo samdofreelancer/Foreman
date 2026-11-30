@@ -130,7 +130,11 @@ export class OpenCodeGatewayAdapter implements OpenCodeGateway {
 
   async listPendingPermissions(sessionId?: string): Promise<RuntimePermission[]> {
     if (!sessionId) return []
-    return (await this.client.permission.list({ sessionID: sessionId })).map((item) => ({
+    // Use the same global pending-request endpoint used by replyPermission.
+    // The session-scoped permission endpoint can return session permission state
+    // without exposing every outstanding tool approval on newer OpenCode builds.
+    const pending = await this.client.permission.request.list()
+    return pending.data.filter((item) => item.sessionID === sessionId).map((item) => ({
       id: item.id, sessionId: item.sessionID, title: item.action,
       metadata: { resources: item.resources, message: item.message },
     }))

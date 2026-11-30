@@ -8,6 +8,7 @@ import { SqliteProjectRepository } from "../src/adapters/persistence/sqlite/proj
 import { SqliteActivityRepository } from "../src/adapters/persistence/sqlite/activity-repository"
 import { SqliteExecutionEventRepository } from "../src/adapters/persistence/sqlite/execution-event-repository"
 import { SqliteConversationRepository } from "../src/adapters/persistence/sqlite/conversation-repository"
+import { SqliteInboxReadRepository } from "../src/adapters/persistence/sqlite/inbox-read-repository"
 import { ForemanBackupManager } from "../src/adapters/persistence/sqlite/backup-manager"
 import { startForemanServer, type ForemanServer } from "../src/server/server"
 
@@ -34,6 +35,7 @@ async function workspace(options: { execution?: unknown; runtime?: unknown; back
     activities: new SqliteActivityRepository(database),
     executionEvents: new SqliteExecutionEventRepository(database),
     conversations,
+    inboxReadState: new SqliteInboxReadRepository(database),
   }, execution: options.execution as never, runtime: options.runtime as never, backup })
   servers.push(server)
   const session = await fetch(`${server.url}/api/session`)
@@ -104,6 +106,52 @@ describe("standalone workspace API", () => {
     const updated = await request(`/api/projects/${project.id}`, "PATCH", { name: "Developer Tools" })
     expect(updated.status).toBe(200)
     expect(await updated.json()).toMatchObject({ project: { name: "Developer Tools", directory: "/work/tools" } })
+  })
+
+  it("browses folders through the authenticated Windows host agent without exposing its token", async () => {
+    const { request } = await workspace()
+    vi.stubEnv("FOREMAN_HOST_AGENT_TOKEN", "a".repeat(64))
+    const originalFetch = globalThis.fetch
+    const hostFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith("/filesystem/roots")) {
+        expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${"a".repeat(64)}`)
+        return new Response(JSON.stringify({ directories: [{ name: "C:\\", path: "C:\\" }] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ path: "C:\\work", parent: "C:\\", directories: [{ name: "foreman", path: "C:\\work\\foreman" }] }), { status: 200 })
+    })
+    vi.stubGlobal("fetch", ((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("host.docker.internal:4320") ? hostFetch(input, init) : originalFetch(input, init)) as typeof fetch)
+    try {
+      const roots = await request("/api/filesystem/directories")
+      expect(roots.status).toBe(200)
+      expect(await roots.json()).toEqual({ directories: [{ name: "C:\\", path: "C:\\" }] })
+      const children = await request("/api/filesystem/directories?path=C%3A%5C%5Cwork")
+      expect(children.status).toBe(200)
+      expect(await children.json()).toMatchObject({ path: "C:\\work", directories: [{ path: "C:\\work\\foreman" }] })
+      expect(hostFetch).toHaveBeenCalledTimes(2)
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs() }
+  })
+
+  it("opens the Windows native folder picker through the host agent and preserves cancellation", async () => {
+    const { request } = await workspace()
+    vi.stubEnv("FOREMAN_HOST_AGENT_TOKEN", "b".repeat(64))
+    const originalFetch = globalThis.fetch
+    let cancel = false
+    const hostFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toContain("/filesystem/pick?path=C%3A%5C%5Cwork")
+      expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${"b".repeat(64)}`)
+      return cancel ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ path: "C:\\work\\foreman" }), { status: 200 })
+    })
+    vi.stubGlobal("fetch", ((input: RequestInfo | URL, init?: RequestInit) => String(input).includes("host.docker.internal:4320") ? hostFetch(input, init) : originalFetch(input, init)) as typeof fetch)
+    try {
+      const selected = await request("/api/filesystem/pick-folder?path=C%3A%5C%5Cwork")
+      expect(selected.status).toBe(200)
+      expect(await selected.json()).toEqual({ path: "C:\\work\\foreman" })
+      cancel = true
+      const cancelled = await request("/api/filesystem/pick-folder?path=C%3A%5C%5Cwork")
+      expect(cancelled.status).toBe(204)
+      expect(hostFetch).toHaveBeenCalledTimes(2)
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs() }
   })
 
   it("exposes runtime connection and explicit task execution routes behind same-origin CSRF", async () => {
@@ -278,9 +326,13 @@ describe("standalone workspace API", () => {
 
     const inbox = await request("/api/inbox")
     expect(await inbox.json()).toMatchObject({ items: [
-      { kind: "permission", task: { id: task.id }, permission: { id: "perm-api" } },
-      { kind: "question", task: { id: task.id }, question: { id: "form-api" } },
-    ] })
+      { id: "permission:perm-api", kind: "permission", task: { id: task.id }, permission: { id: "perm-api" } },
+      { id: "question:form-api", kind: "question", task: { id: task.id }, question: { id: "form-api" } },
+    ], unreadCount: 2 })
+    expect((await request("/api/inbox/permission%3Aperm-api/read", "POST")).status).toBe(200)
+    const afterRead = await (await request("/api/inbox")).json() as { unreadCount: number; items: Array<{ id: string; readAt?: number }> }
+    expect(afterRead.unreadCount).toBe(1)
+    expect(afterRead.items.find((item) => item.id === "permission:perm-api")?.readAt).toEqual(expect.any(Number))
     expect(gateway.replyPermission).not.toHaveBeenCalled()
     expect((await request("/api/inbox/permissions/perm-api/reply", "POST", { response: "once" })).status).toBe(200)
     expect(gateway.replyPermission).toHaveBeenCalledWith({ permissionId: "perm-api", response: "once" })

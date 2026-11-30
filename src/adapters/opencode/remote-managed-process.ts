@@ -8,11 +8,15 @@ export class RemoteManagedOpenCodeProcess implements ManagedProcessPort {
   private proxyToken?: string
   private readonly baseUrl: string
   private readonly token: string
+  private readonly startupTimeoutMs: number
+  private readonly pollIntervalMs: number
 
-  constructor(options: { baseUrl?: string; token?: string; request?: typeof fetch } = {}) {
+  constructor(options: { baseUrl?: string; token?: string; request?: typeof fetch; startupTimeoutMs?: number; pollIntervalMs?: number } = {}) {
     this.baseUrl = (options.baseUrl ?? process.env.FOREMAN_HOST_AGENT_URL ?? "https://host.docker.internal:4320").replace(/\/+$/, "")
     this.token = options.token ?? process.env.FOREMAN_HOST_AGENT_TOKEN ?? ""
     this.request = options.request ?? fetch
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 20_000
+    this.pollIntervalMs = options.pollIntervalMs ?? 200
   }
   private readonly request: typeof fetch
 
@@ -31,8 +35,20 @@ export class RemoteManagedOpenCodeProcess implements ManagedProcessPort {
     this.endpoint = body.endpoint
     this.proxyToken = body.token
     try {
-      if (!await options.healthCheck(body.endpoint)) throw new Error("Windows OpenCode server did not become healthy")
-      return body.endpoint
+      // The Windows agent confirms that the process spawned, not that OpenCode
+      // has finished initializing its HTTP API. Keep probing just like the
+      // local managed-process adapter instead of failing on the first 500 ms.
+      const deadline = Date.now() + this.startupTimeoutMs
+      do {
+        try {
+          if (await options.healthCheck(body.endpoint)) return body.endpoint
+        } catch (error) {
+          if (error && typeof error === "object" && "code" in error && error.code === "UNSUPPORTED_RUNTIME_VERSION") throw error
+          // Connection refused / transient API errors are expected during startup.
+        }
+        if (Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs))
+      } while (Date.now() < deadline)
+      throw new Error(`Windows OpenCode server did not become healthy within ${this.startupTimeoutMs} ms`)
     } catch (error) {
       await this.stop().catch(() => undefined)
       throw error
